@@ -9,6 +9,7 @@
 
 mod archive;
 mod chunk;
+mod cm;
 mod container;
 mod engines;
 mod policy;

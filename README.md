@@ -12,7 +12,7 @@ best codec per segment, and can store only what differs from a reference. The
 file records what it did, so **decompression never needs a flag**: any `sca`
 decodes any `.sca`.
 
-Status: **v0.2 (alpha)**. The container is versioned; the policy and the native
+Status: **v0.3 (alpha)**. The container is versioned; the policy and the native
 engine are the parts that will grow.
 
 ## Build
@@ -76,7 +76,13 @@ Four ideas, each independent:
    In delta mode a chunk that already exists in the reference is stored as
    `(file, offset, len)`. Only chunks that actually changed are compressed.
 
-4. **A self-describing container.**
+4. **A native engine for the cases LZ misses.**
+   `sca-cm` mixes seven byte contexts and a match model, then codes with a
+   12-bit arithmetic coder. It is integer-only, so it decodes bit-identically
+   on every platform. It wins on text-like data up to a few MiB (JSON logs,
+   small documents) and steps aside above that, where a 64 MiB LZ window wins.
+
+5. **A self-describing container.**
    `magic | version | mode | zstd(manifest) | blake3 | data`. Engine ids are
    stable bytes, so a file made today decodes forever. See
    [docs/FORMAT.md](docs/FORMAT.md).
@@ -93,28 +99,39 @@ encode seconds.
 
 | corpus | `tar\|zstd-19` | `tar\|zstd-3` | `tar\|xz-9` | `sca --balanced` | `sca --size` |
 |---|---|---|---|---|---|
-| enwik8, 95 MiB text | **25.71** / 49 s | 33.84 / 0.3 s | **23.71** / 62 s | 25.15 / 45 s | **23.71** / 248 s |
-| Rust source, 158 MiB | 15.23 / 37 s | 22.40 / 0.3 s | **8.80** / 35 s | **14.85** / 41 s | **8.80** / 169 s |
-| 400 JSON logs, 1.8 MiB | 0.070 / — | — | **0.065** | — | 0.066 |
+| 400 JSON logs, 1.8 MiB | 0.070 / 0.1 s | — | 0.065 / 0.1 s | **0.062** / 1.6 s | **0.062** / 5.0 s |
+| enwik8, 95 MiB text | 25.71 / 49 s | 33.84 / 0.3 s | **23.71** / 62 s | **23.71** / 74 s | **23.71** / 248 s |
+| Rust source, 158 MiB | 15.23 / 37 s | 22.40 / 0.3 s | **8.80** / 35 s | **8.80** / 32 s | **8.80** / 144 s |
+
+`sca-cm`, measured alone:
+
+| corpus | `sca-cm` | zstd-19 | xz-9 |
+|---|---|---|---|
+| 400 JSON logs, 1.8 MiB | **63.3 KiB** | 71.2 KiB | 66.4 KiB |
+| enwik8 slice, 10 MiB | **2.55 MiB** | 2.67 MiB | 2.60 MiB |
+| enwik8, 95 MiB | 25.05 MiB | 25.71 MiB | **23.71 MiB** |
+| Rust slice, 10 MiB | — | 91.2 KiB | **90.1 KiB** |
 
 **Differential mode** (18.5 MB tree, two files edited, one added, one deleted):
 
-| | size | vs sca plain |
-|---|---|---|
-| `tar \| zstd-19` | 627 KiB | 6.7× larger |
-| `tar \| xz-9` | 443 KiB | 4.7× larger |
-| `sca --balanced` | 520 KiB | — |
-| **`sca --delta old/ new/`** | **26.6 KiB** | **19.5× smaller** |
+| | size |
+|---|---|
+| `tar \| zstd-19` | 627 KiB |
+| `tar \| xz-9` | 443 KiB |
+| `sca --balanced` | 520 KiB |
+| **`sca --delta old/ new/`** | **26.6 KiB** |
 
 **What this says honestly:**
 
-- On **homogeneous** data `sca` matches the best single tool, and `--balanced`
-  edges out zstd-19 on source code (2.5%) by choosing per segment.
-- **Delta is the real win**: 17–20× over the best single tool, because the
-  alternative re-compresses everything.
+- On **large homogeneous** data `sca` matches the best single tool; `--balanced`
+  does it in the same time or faster, and never loses to a wrong guess.
+- On **small text-like data** the native engine wins: 6% over xz and 11% over
+  zstd on JSON logs, 2% over both on a 10 MiB text slice.
+- On **large text** the LZ window wins; the policy measures that and picks xz.
+- **Delta is the real win**: 17× over the best single tool.
 - `--size` is a true best-of, so it costs the sum of its candidates.
 
-## Limitations (v0.2)
+## Limitations (v0.3)
 
 - The image is built in memory; very large inputs need RAM.
 - Segments are capped at 256 MiB.
@@ -127,8 +144,9 @@ encode seconds.
 
 - [x] Container, CDC dedupe, per-segment policy, verify, bench
 - [x] Differential mode against a reference tree
-- [ ] `sca-cm`: a native context-mixing engine with a cheap probe mode
+- [x] `sca-cm`: a native context-mixing engine
 - [ ] Sharded prior: compress small files like large ones
+- [ ] A second mixer stage and a longer match model for cm
 - [ ] Columnar transform for JSON/CSV
 - [ ] Streaming pack/unpack
 

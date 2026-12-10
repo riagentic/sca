@@ -64,9 +64,12 @@ in the table no matter how many files reference it.
 ```
 orig_len  u32
 comp_len  u32
-engine    u8   0=store 1=lz4 2=zstd 3=xz 4=brotli 5=zstd+dict
+engine    u8   0=store 1=lz4 2=zstd 3=xz 4=brotli 5=zstd+dict 6=cm
 offset    u64  byte offset into the data region
 ```
+
+`cm` payloads start with one byte holding the log2 of the counter table size
+(16..24), so the decoder builds exactly the model the encoder used.
 
 A segment covers a run of chunks; `orig_len` is their sum. Decoding a chunk
 means decoding its segment (cached) and slicing `in_seg..in_seg+orig_len`.

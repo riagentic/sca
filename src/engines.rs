@@ -11,8 +11,10 @@ pub enum Engine {
     Zstd = 2,
     Xz = 3,
     Brotli = 4,
-    /// zstd with the archive's shared dictionary (solid mode).
+    /// zstd with the archive's shared dictionary.
     ZstdDict = 5,
+    /// Native context mixing.
+    Cm = 6,
 }
 
 impl Engine {
@@ -24,6 +26,7 @@ impl Engine {
             3 => Engine::Xz,
             4 => Engine::Brotli,
             5 => Engine::ZstdDict,
+            6 => Engine::Cm,
             _ => return None,
         })
     }
@@ -36,6 +39,7 @@ impl Engine {
             Engine::Xz => "xz",
             Engine::Brotli => "brotli",
             Engine::ZstdDict => "zstd+dict",
+            Engine::Cm => "cm",
         }
     }
 
@@ -52,6 +56,7 @@ impl Engine {
                     .context("zstd: dictionary")?;
                 c.compress(src).context("zstd: compress with dictionary")?
             }
+            Engine::Cm => crate::cm::compress(src, level as usize),
             Engine::Xz => {
                 let mut enc = xz2::write::XzEncoder::new(Vec::new(), level as u32);
                 enc.write_all(src)?;
@@ -80,6 +85,7 @@ impl Engine {
                 dec.decompress(src, orig_len)
                     .context("zstd: corrupt or truncated block")?
             }
+            Engine::Cm => crate::cm::decompress(src, orig_len)?,
             Engine::Xz => {
                 let mut dec = xz2::read::XzDecoder::new(src);
                 let mut out = Vec::with_capacity(orig_len);
@@ -115,12 +121,16 @@ pub fn candidates(mode: crate::policy::Mode, has_dict: bool) -> Vec<Candidate> {
         }],
         Mode::Balanced => vec![
             Candidate {
+                engine: Engine::Cm,
+                level: 20,
+            },
+            Candidate {
                 engine: Engine::Zstd,
                 level: 19,
             },
             Candidate {
                 engine: Engine::Xz,
-                level: 6,
+                level: 9,
             },
             Candidate {
                 engine: Engine::Brotli,
@@ -132,6 +142,10 @@ pub fn candidates(mode: crate::policy::Mode, has_dict: bool) -> Vec<Candidate> {
             },
         ],
         Mode::Size => vec![
+            Candidate {
+                engine: Engine::Cm,
+                level: 21,
+            },
             Candidate {
                 engine: Engine::Xz,
                 level: 9,
