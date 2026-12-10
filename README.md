@@ -26,7 +26,7 @@ logs/ → logs.sca   balanced   2.0s   [zstd×1]
 compressor actually had to beat. When copies or a reference tree are involved,
 the `dedupe` and `delta` lines account for them first.
 
-Status: **v0.6 (alpha)**. The container is versioned; the policy and the native
+Status: **v0.7 (alpha)**. The container is versioned; the policy and the native
 engine are the parts that will grow.
 
 ## Build
@@ -65,9 +65,10 @@ directory.
 
 Safety: never deletes the source unless `--rm`; never overwrites without `-f`;
 writes atomically (`.tmp` then rename); verifies by re-decoding after packing;
-stores incompressible data raw instead of expanding it. The archive is **never
-larger than zstd-19 on the same bytes**: if the picked engine loses that
-comparison, the segment is stored as zstd and the transform is dropped.
+stores incompressible data raw instead of expanding it. On the normal path the
+archive is **never larger than zstd-19 on the same bytes**: if the picked engine
+loses that comparison, the segment is stored as zstd and the transform is
+dropped.
 
 ### Differential mode
 
@@ -78,6 +79,22 @@ sca --delta old/ new.sca    # decode: the reference is required and checked
 
 The reference is identified by a content hash. A missing or different
 reference is a hard error, never silent corruption.
+
+A chunk that exists whole in the reference is a pointer. A chunk of the same
+path that was *edited* is a byte-level diff against the bytes it used to hold:
+copy the unchanged runs, store only what changed. So a small edit costs the
+bytes it touched, not the chunk it sat in:
+
+```
+$ sca --delta old/ new/     # four small edits, one 27 KiB file added
+new/ → new.sca   balanced   0.24s   [xz×1]
+  13.70 MiB → 1.58 KiB   8895.6×
+  ├ delta      99% came from the reference tree (10.25 MiB exact, 3.43 MiB diffed)
+  └ compress   27.71 KiB of new bytes → 980 B   29.0×   (zstd-19: 1.46 KiB, 1.53× more)
+```
+
+The delta is only kept when it is far smaller than the chunk it replaces, so a
+rewritten file is still stored, compressed, like any other new file.
 
 ## Speed
 
@@ -114,7 +131,10 @@ Six ideas, each independent:
 
 3. **Delta against a reference.**
    In delta mode a chunk that already exists in the reference is stored as
-   `(file, offset, len)`. Only chunks that actually changed are compressed.
+   `(file, offset, len)`. A chunk of the same path that was edited is stored as
+   a copy/insert diff against the reference bytes around where it used to be,
+   so an edit costs the bytes it touched. Files rewritten past that point are
+   compressed like any other new file.
 
 4. **A native engine for the cases LZ misses.**
    `sca-cm` mixes seven byte contexts and a match model, then codes with a
@@ -158,14 +178,17 @@ encode seconds.
 | enwik8, 95 MiB | 25.05 MiB | 25.71 MiB | **23.71 MiB** |
 | Rust slice, 10 MiB | — | 91.2 KiB | **90.1 KiB** |
 
-**Differential mode** (18.5 MB tree, two files edited, one added, one deleted):
+**Differential mode** (13.7 MB tree: eight JSON logs, two CSVs, two documents;
+four small edits — one log line inserted, one CSV cell changed, 20 rows
+appended, one paragraph added — plus one 27 KiB file added and one 200 KiB file
+deleted):
 
-| | size |
-|---|---|
-| `tar \| zstd-19` | 627 KiB |
-| `tar \| xz-9` | 443 KiB |
-| `sca --balanced` | 520 KiB |
-| **`sca --delta old/ new/`** | **26.6 KiB** |
+| | size | encode |
+|---|---|---|
+| `tar \| zstd-19` | 1.35 MiB | 3.9 s |
+| `tar \| xz-9` | 1.19 MiB | 3.5 s |
+| `sca --balanced` | 1.18 MiB | 5.5 s |
+| **`sca --delta old/ new/`** | **1.58 KiB** | 0.24 s |
 
 **What this says honestly:**
 
@@ -178,10 +201,12 @@ encode seconds.
   claim.
 - On **small text** the native engine wins: 2% over both on a 10 MiB slice.
 - On **large text** the LZ window wins; the policy measures that and picks xz.
-- **Delta is the real win**: 17× over the best single tool.
+- **Delta is the real win**: four small edits in 13.7 MB cost 1.6 KiB, not
+  1.2 MB — a 770× smaller archive than the best single tool, and 23× faster
+  than `--balanced`, because almost nothing has to be compressed.
 - `--size` is a true best-of, so it costs the sum of its candidates.
 
-## Limitations (v0.5)
+## Limitations (v0.7)
 
 - The image is built in memory; very large inputs need RAM. Decoding also
   keeps up to 1 GiB of decoded segments when the archive fits that budget, or
@@ -196,12 +221,20 @@ encode seconds.
 - No streaming API yet, no random access.
 - Symlinks are Unix-only; hard links are stored as separate files (deduped).
 - Delta archives are not self-contained: keep the reference.
+- Delta matches files by path. A file that was both renamed and edited is
+  stored as new chunks; an unchanged rename still dedupes, because that is a
+  content match. With a single-file reference there is only one candidate, so
+  the names need not match.
+- In delta mode the original bytes of diffed chunks stay in memory until the
+  run ends, so the reported zstd-19 baseline measures the input rather than the
+  delta stream. It is bounded by the bytes that were edited.
 - `--budget` is recorded, not enforced.
 
 ## Roadmap
 
 - [x] Container, CDC dedupe, per-segment policy, verify, bench
 - [x] Differential mode against a reference tree
+- [x] Byte-level delta: an edit costs the bytes it touched
 - [x] `sca-cm`: a native context-mixing engine
 - [ ] Sharded prior: compress small files like large ones
 - [ ] A second mixer stage and a longer match model for cm

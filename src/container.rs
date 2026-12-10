@@ -12,12 +12,14 @@
 //! ```
 //!
 //! A chunk is a dedupe unit. It lives either inside a segment (compressed
-//! here) or in a reference file (delta mode). A segment is a compression unit.
+//! here), in a reference file whole (delta mode), or as a delta stream stored
+//! in a segment and applied to a region of the reference. A segment is a
+//! compression unit.
 
 use anyhow::{Context, Result, bail};
 
 pub const MAGIC: &[u8; 4] = b"SCA1";
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
 
 pub const KIND_FILE: u8 = 0;
 pub const KIND_DIR: u8 = 1;
@@ -29,6 +31,7 @@ pub const FLAG_HAS_DICT: u8 = 4;
 
 pub const CHUNK_IN_SEGMENT: u8 = 0;
 pub const CHUNK_IN_BASE: u8 = 1;
+pub const CHUNK_DELTA: u8 = 2;
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -41,15 +44,22 @@ pub struct Entry {
     pub chunks: Vec<u32>,
 }
 
-/// Dedupe unit. Either a slice of a segment, or a slice of the reference.
+/// Dedupe unit. A slice of a segment, a slice of the reference, or a delta
+/// stream (also stored in a segment) against a region of the reference.
 #[derive(Clone, Debug)]
 pub struct Chunk {
+    /// Bytes of the file this chunk expands to.
     pub orig_len: u32,
+    /// Bytes the chunk occupies in its segment: the chunk itself, or its delta
+    /// stream. Equal to `orig_len` for a plain chunk.
+    pub slice_len: u32,
     pub kind: u8,
     pub segment: u32,
     pub in_seg: u32,
     pub base_file: u32,
+    /// Start and length of the reference region a delta is written against.
     pub base_off: u64,
+    pub base_len: u32,
 }
 
 /// Compression unit. One engine, one blob.
@@ -191,12 +201,23 @@ pub fn encode_header(m: &Manifest) -> Vec<u8> {
     for c in &m.chunks {
         b.u32(c.orig_len);
         b.u8(c.kind);
-        if c.kind == CHUNK_IN_BASE {
-            b.u32(c.base_file);
-            b.u64(c.base_off);
-        } else {
-            b.u32(c.segment);
-            b.u32(c.in_seg);
+        match c.kind {
+            CHUNK_IN_BASE => {
+                b.u32(c.base_file);
+                b.u64(c.base_off);
+            }
+            CHUNK_DELTA => {
+                b.u32(c.segment);
+                b.u32(c.in_seg);
+                b.u32(c.slice_len);
+                b.u32(c.base_file);
+                b.u64(c.base_off);
+                b.u32(c.base_len);
+            }
+            _ => {
+                b.u32(c.segment);
+                b.u32(c.in_seg);
+            }
         }
     }
     b.u32(m.segments.len() as u32);
@@ -330,21 +351,37 @@ pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
     for _ in 0..n_chunks {
         let orig_len = m.u32()?;
         let kind = m.u8()?;
-        let (segment, in_seg, base_file, base_off) = if kind == CHUNK_IN_BASE {
-            (0, 0, m.u32()?, m.u64()?)
-        } else if kind == CHUNK_IN_SEGMENT {
-            (m.u32()?, m.u32()?, 0, 0)
-        } else {
-            bail!("unknown chunk kind {kind}");
-        };
-        chunks.push(Chunk {
+        let mut c = Chunk {
             orig_len,
+            slice_len: orig_len,
             kind,
-            segment,
-            in_seg,
-            base_file,
-            base_off,
-        });
+            segment: 0,
+            in_seg: 0,
+            base_file: 0,
+            base_off: 0,
+            base_len: 0,
+        };
+        match kind {
+            CHUNK_IN_BASE => {
+                c.base_file = m.u32()?;
+                c.base_off = m.u64()?;
+                c.slice_len = 0;
+            }
+            CHUNK_IN_SEGMENT => {
+                c.segment = m.u32()?;
+                c.in_seg = m.u32()?;
+            }
+            CHUNK_DELTA => {
+                c.segment = m.u32()?;
+                c.in_seg = m.u32()?;
+                c.slice_len = m.u32()?;
+                c.base_file = m.u32()?;
+                c.base_off = m.u64()?;
+                c.base_len = m.u32()?;
+            }
+            other => bail!("unknown chunk kind {other}"),
+        }
+        chunks.push(c);
     }
 
     let n_segments = m.u32()? as usize;
@@ -407,11 +444,22 @@ fn validate(m: &Manifest) -> Result<()> {
             }
             continue;
         }
+        if c.kind == CHUNK_DELTA {
+            if m.base.is_none() {
+                bail!("chunk {i} is a delta, but the file has no base");
+            }
+            if c.slice_len == 0 || c.base_len == 0 {
+                bail!("chunk {i} is an empty delta");
+            }
+        }
         let s = m
             .segments
             .get(c.segment as usize)
             .with_context(|| format!("chunk {i} points at a missing segment"))?;
-        let end = c.in_seg.checked_add(c.orig_len).context("chunk overflow")?;
+        let end = c
+            .in_seg
+            .checked_add(c.slice_len)
+            .context("chunk overflow")?;
         if end > s.orig_len {
             bail!("chunk {i} points outside its segment");
         }
@@ -449,11 +497,13 @@ mod tests {
             }],
             chunks: vec![Chunk {
                 orig_len: 10,
+                slice_len: 10,
                 kind: CHUNK_IN_SEGMENT,
                 segment: 0,
                 in_seg: 0,
                 base_file: 0,
                 base_off: 0,
+                base_len: 0,
             }],
             segments: vec![Segment {
                 orig_len: 10,
@@ -485,11 +535,13 @@ mod tests {
         m.dict = Some(vec![1, 2, 3, 4]);
         m.chunks[0] = Chunk {
             orig_len: 10,
+            slice_len: 0,
             kind: CHUNK_IN_BASE,
             segment: 0,
             in_seg: 0,
             base_file: 2,
             base_off: 99,
+            base_len: 0,
         };
         let h = encode_header(&m);
         let (m2, _) = decode_header(&h).unwrap();
@@ -497,6 +549,46 @@ mod tests {
         assert_eq!(m2.dict.unwrap(), vec![1, 2, 3, 4]);
         assert_eq!(m2.chunks[0].kind, CHUNK_IN_BASE);
         assert_eq!(m2.chunks[0].base_off, 99);
+    }
+
+    #[test]
+    fn delta_chunk_roundtrip() {
+        let mut m = sample_manifest();
+        m.flags = FLAG_HAS_BASE;
+        m.base = Some(("ref".into(), [3u8; 32]));
+        m.chunks[0] = Chunk {
+            orig_len: 4096,
+            slice_len: 40,
+            kind: CHUNK_DELTA,
+            segment: 0,
+            in_seg: 0,
+            base_file: 1,
+            base_off: 1 << 20,
+            base_len: 8192,
+        };
+        // The segment now holds the delta stream, not 4096 bytes.
+        m.data_len = 40;
+        m.segments[0].orig_len = 40;
+        m.segments[0].stored_len = 40;
+        m.segments[0].comp_len = 40;
+        let h = encode_header(&m);
+        let (m2, _) = decode_header(&h).unwrap();
+        let c = &m2.chunks[0];
+        assert_eq!(c.kind, CHUNK_DELTA);
+        assert_eq!(c.orig_len, 4096);
+        assert_eq!(c.slice_len, 40);
+        assert_eq!(c.base_off, 1 << 20);
+        assert_eq!(c.base_len, 8192);
+    }
+
+    #[test]
+    fn delta_chunk_without_base_is_rejected() {
+        let mut m = sample_manifest();
+        m.chunks[0].kind = CHUNK_DELTA;
+        m.chunks[0].slice_len = 10;
+        m.chunks[0].base_len = 10;
+        let h = encode_header(&m);
+        assert!(decode_header(&h).is_err());
     }
 
     #[test]

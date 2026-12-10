@@ -1,4 +1,4 @@
-# The `.sca` container (version 4)
+# The `.sca` container (version 5)
 
 Little-endian throughout. One version byte; decoders refuse versions they do
 not know rather than guessing.
@@ -6,7 +6,7 @@ not know rather than guessing.
 ```
 offset  field
 0       magic    "SCA1"                 4 bytes
-4       version  u8 = 4
+4       version  u8 = 5
 5       mode     u8  0=time 1=balanced 2=size   (a record, not an input)
 6       flags    u8  bit0 root is dir, bit1 has base, bit2 has dict
 7       -        u8  reserved, zero
@@ -50,14 +50,22 @@ thousands of small files.
 ## Chunk (dedupe unit)
 
 ```
-orig_len  u32
-kind      u8   0 = inside a segment, 1 = inside the reference
+orig_len  u32   bytes of the file this chunk expands to
+kind      u8    0 = inside a segment, 1 = inside the reference, 2 = delta
+slice_len u32   only kind 2: bytes the delta stream takes in its segment
 kind 0:   segment u32, in_seg u32
 kind 1:   base_file u32, base_off u64
+kind 2:   segment u32, in_seg u32, base_file u32, base_off u64, base_len u32
 ```
 
 A chunk is content-defined (~256 KiB..4 MiB, average ~1 MiB) and appears once
 in the table no matter how many files reference it.
+
+Kind 2 is a byte-level delta: its segment slice holds a copy/insert stream
+(see `src/delta.rs`), applied to the reference bytes
+`base_file[base_off .. base_off + base_len]`. That region is the one the
+encoder diffed against, so decoding touches only it. The stream must expand to
+exactly `orig_len` bytes; anything else is an error.
 
 ## Segment (compression unit)
 
@@ -78,7 +86,8 @@ Decoding decodes `stored_len` bytes, transposes the whole segment back, checks
 that it now has `orig_len` bytes, and slices out each chunk.
 
 A segment covers a run of chunks; `orig_len` is their sum. Decoding a chunk
-means decoding its segment (cached) and slicing `in_seg..in_seg+orig_len`.
+means decoding its segment (cached) and slicing `in_seg..in_seg+slice_len`
+(`slice_len` equals `orig_len` except for delta chunks).
 
 ## The reference (delta mode)
 
@@ -90,7 +99,10 @@ path bytes | NUL | u64 little-endian size | content
 ```
 
 Chunk boundaries in the reference are found with the same content-defined
-chunker, so the same bytes always yield the same chunk hash. The decoder must
+chunker, so the same bytes always yield the same chunk hash. A chunk of the
+reference that matches whole is stored as a pointer (kind 1); a chunk of the
+same path that was edited is stored as a delta (kind 2) against the reference
+bytes around the position it used to occupy. The decoder must
 be given the reference; it re-computes the identity and refuses a mismatch.
 
 ## Invariants a decoder enforces
@@ -100,6 +112,7 @@ be given the reference; it re-computes the identity and refuses a mismatch.
 - the manifest decompresses to exactly `mraw` bytes
 - every segment fits inside the data region
 - every chunk fits inside its segment, or its base is present
+- a delta chunk names a base and a non-empty stream and region
 - every transform id is known
 - a segment without a transform has `stored_len == orig_len`
 - every entry's chunk ids exist

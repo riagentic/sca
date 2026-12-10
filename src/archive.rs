@@ -14,9 +14,10 @@
 
 use crate::chunk;
 use crate::container::{
-    self, CHUNK_IN_BASE, CHUNK_IN_SEGMENT, Chunk, Entry, KIND_DIR, KIND_FILE, KIND_SYMLINK,
-    Manifest, Segment,
+    self, CHUNK_DELTA, CHUNK_IN_BASE, CHUNK_IN_SEGMENT, Chunk, Entry, KIND_DIR, KIND_FILE,
+    KIND_SYMLINK, Manifest, Segment,
 };
+use crate::delta;
 use crate::engines::Engine;
 use crate::fields;
 use crate::policy::{Chooser, Mode, SAMPLE_BYTES};
@@ -66,7 +67,10 @@ pub struct PackInfo {
     pub unique_bytes: u64,
     /// Bytes that had to be compressed, i.e. the unique run without the base.
     pub new_bytes: u64,
+    /// Bytes that came back verbatim from the reference tree.
     pub from_base_bytes: u64,
+    /// Bytes of chunks that were rebuilt as a delta against the reference.
+    pub diffed_bytes: u64,
     pub transposed_segments: usize,
     pub transposed_bytes: u64,
     /// Compressed segment bytes, before the manifest.
@@ -110,11 +114,22 @@ impl Default for Options {
 }
 
 enum ChunkRec {
-    Base { file: u32, off: u64, len: u32 },
-    Seg { src: u32, len: u32 },
+    Base {
+        file: u32,
+        off: u64,
+        len: u32,
+    },
+    Seg {
+        src: u32,
+        /// Bytes this chunk occupies in its segment: the chunk itself, or a
+        /// delta stream written against the reference.
+        len: u32,
+        delta: Option<DeltaRef>,
+    },
 }
 
 impl ChunkRec {
+    /// Bytes handed to the segment codec.
     fn len(&self) -> u32 {
         match self {
             ChunkRec::Base { len, .. } | ChunkRec::Seg { len, .. } => *len,
@@ -122,11 +137,23 @@ impl ChunkRec {
     }
 }
 
+/// Where a delta stream finds the bytes it copies.
+struct DeltaRef {
+    file: u32,
+    off: u64,
+    len: u32,
+    /// Bytes the chunk expands to.
+    out_len: u32,
+}
+
 struct Source {
     path: Option<PathBuf>,
     off: u64,
     len: u32,
     inline: Option<Vec<u8>>,
+    /// The bytes a delta chunk replaced, kept only so the reported zstd-19
+    /// baseline still measures the input instead of the delta stream.
+    orig: Option<Vec<u8>>,
 }
 
 impl Source {
@@ -144,8 +171,49 @@ impl Source {
 
 struct BaseIndex {
     map: HashMap<[u8; 32], (u32, u64, u32)>,
+    /// Reference files in the same order the reader and the identity hash use,
+    /// so an index means the same file at pack and unpack time.
+    files: Vec<(String, PathBuf)>,
+    by_name: HashMap<String, u32>,
     name: String,
     hash: [u8; 32],
+}
+
+impl BaseIndex {
+    /// Reference bytes a chunk at `off` in `rel` should be diffed against,
+    /// with their file and absolute offset.
+    fn region(
+        &self,
+        rel: &str,
+        off: u64,
+        len: usize,
+        unnamed: bool,
+    ) -> Option<(u32, u64, Vec<u8>)> {
+        let file = match self.by_name.get(rel) {
+            Some(&i) => i,
+            None if unnamed && self.files.len() == 1 => 0,
+            None => return None,
+        };
+        let path = &self.files[file as usize].1;
+        let size = fs::metadata(path).ok()?.len();
+        if size == 0 {
+            return None;
+        }
+        // An edit shifts everything after it by its own length; one chunk of
+        // margin covers any edit that leaves this chunk mostly intact.
+        let margin = (chunk::MAX as u64).max(len as u64);
+        let start = off.saturating_sub(margin);
+        let end = off
+            .saturating_add(len as u64)
+            .saturating_add(margin)
+            .min(size);
+        let n = (end - start) as usize;
+        if n < delta::MIN_MATCH {
+            return None;
+        }
+        let bytes = read_range(path, start, n).ok()?;
+        Some((file, start, bytes))
+    }
 }
 
 #[derive(Default)]
@@ -154,20 +222,24 @@ struct Builder {
     sources: Vec<Source>,
     seen: HashMap<[u8; 32], u32>,
     base: Option<BaseIndex>,
+    /// A single-file reference diffs against the input even when the names
+    /// differ, because there is nothing else it could mean.
+    base_unnamed: bool,
     verbose: bool,
 }
 
 impl Builder {
-    fn add(&mut self, path: &Path, off: u64, bytes: &[u8]) -> u32 {
-        self.insert(Some(path.to_path_buf()), off, None, bytes)
+    fn add(&mut self, rel: &str, path: &Path, off: u64, bytes: &[u8]) -> u32 {
+        self.insert(rel, Some(path.to_path_buf()), off, None, bytes)
     }
 
     fn add_inline(&mut self, bytes: &[u8]) -> u32 {
-        self.insert(None, 0, Some(bytes.to_vec()), bytes)
+        self.insert("", None, 0, Some(bytes.to_vec()), bytes)
     }
 
     fn insert(
         &mut self,
+        rel: &str,
         path: Option<PathBuf>,
         off: u64,
         inline: Option<Vec<u8>>,
@@ -179,16 +251,49 @@ impl Builder {
         }
         let id = self.chunks.len() as u32;
 
-        if let Some(b) = &self.base {
-            if let Some(&(file, boff, blen)) = b.map.get(&hash) {
-                self.chunks.push(ChunkRec::Base {
+        let exact = self
+            .base
+            .as_ref()
+            .and_then(|b| b.map.get(&hash))
+            .map(|&(file, off, len)| ChunkRec::Base { file, off, len });
+        if let Some(rec) = exact {
+            self.chunks.push(rec);
+            self.seen.insert(hash, id);
+            return id;
+        }
+
+        // New byte for byte, but if the same path exists in the reference the
+        // chunk is probably an edit of the chunk that used to be here: store
+        // the difference instead of the whole thing.
+        let diff = self
+            .base
+            .as_ref()
+            .and_then(|b| b.region(rel, off, bytes.len(), self.base_unnamed))
+            .and_then(|(file, base_off, region)| {
+                let stream = delta::encode(bytes, &region, (off - base_off) as usize);
+                worth_diffing(&stream, bytes).then(|| (file, base_off, region.len(), stream))
+            });
+        if let Some((file, base_off, base_len, stream)) = diff {
+            let src = self.sources.len() as u32;
+            self.sources.push(Source {
+                path: None,
+                off: 0,
+                len: stream.len() as u32,
+                inline: Some(stream),
+                orig: Some(bytes.to_vec()),
+            });
+            self.chunks.push(ChunkRec::Seg {
+                src,
+                len: self.sources[src as usize].len,
+                delta: Some(DeltaRef {
                     file,
-                    off: boff,
-                    len: blen,
-                });
-                self.seen.insert(hash, id);
-                return id;
-            }
+                    off: base_off,
+                    len: base_len as u32,
+                    out_len: bytes.len() as u32,
+                }),
+            });
+            self.seen.insert(hash, id);
+            return id;
         }
 
         let src = self.sources.len() as u32;
@@ -197,14 +302,22 @@ impl Builder {
             off,
             len: bytes.len() as u32,
             inline,
+            orig: None,
         });
         self.chunks.push(ChunkRec::Seg {
             src,
             len: bytes.len() as u32,
+            delta: None,
         });
         self.seen.insert(hash, id);
         id
     }
+}
+
+/// A delta stream only earns its opcodes when it is far smaller than the
+/// chunk; just below that the segment codec does better on the raw bytes.
+fn worth_diffing(stream: &[u8], chunk: &[u8]) -> bool {
+    stream.len() + 256 < chunk.len() - chunk.len() / 8
 }
 
 fn hash8(bytes: &[u8]) -> [u8; 8] {
@@ -279,11 +392,11 @@ fn worth_transposing(raw: &[u8], transposed: &[u8]) -> bool {
     b + 64 < a - a / 100
 }
 
-fn chunk_file(path: &Path, b: &mut Builder) -> Result<(Vec<u32>, [u8; 8], u64)> {
+fn chunk_file(rel: &str, path: &Path, b: &mut Builder) -> Result<(Vec<u32>, [u8; 8], u64)> {
     let mut hasher = blake3::Hasher::new();
     let mut ids = Vec::new();
     let total = stream_chunks(path, &mut hasher, |off, bytes| {
-        ids.push(b.add(path, off, bytes));
+        ids.push(b.add(rel, path, off, bytes));
         Ok(())
     })?;
     Ok((ids, hash8_of(hasher), total))
@@ -336,7 +449,7 @@ fn walk(dir: &Path, prefix: &str, b: &mut Builder, entries: &mut Vec<Entry>) -> 
             });
             raw += walk(&path, &rel, b, entries)?;
         } else {
-            let (ids, hash, size) = chunk_file(&path, b)?;
+            let (ids, hash, size) = chunk_file(&rel, &path, b)?;
             if b.verbose {
                 eprintln!(
                     "  + {rel}  {}  ({} chunk{})",
@@ -428,7 +541,10 @@ fn base_files(root: &Path) -> Result<Vec<(String, PathBuf)>> {
     }
 }
 
-fn build_base(root: &Path) -> Result<BaseIndex> {
+/// Build the reference index. Also reports whether the reference is a single
+/// file, whose name then does not have to match the input's: there is only one
+/// candidate to diff against.
+fn build_base(root: &Path) -> Result<(BaseIndex, bool)> {
     let files = base_files(root)?;
     let mut hasher = blake3::Hasher::new();
     let mut map = HashMap::new();
@@ -446,15 +562,26 @@ fn build_base(root: &Path) -> Result<BaseIndex> {
             Ok(())
         })?;
     }
+    let by_name = files
+        .iter()
+        .enumerate()
+        .map(|(i, (rel, _))| (rel.clone(), i as u32))
+        .collect();
     let name = root
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "ref".into());
-    Ok(BaseIndex {
-        map,
-        name,
-        hash: *hasher.finalize().as_bytes(),
-    })
+    let single = fs::symlink_metadata(root)?.is_file();
+    Ok((
+        BaseIndex {
+            map,
+            files,
+            by_name,
+            name,
+            hash: *hasher.finalize().as_bytes(),
+        },
+        single,
+    ))
 }
 
 fn base_reader(root: &Path) -> Result<Vec<PathBuf>> {
@@ -512,13 +639,14 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     let root_is_dir = md.is_dir();
 
     let mut b = Builder {
-        base: match &o.base {
-            Some(p) => Some(build_base(p)?),
-            None => None,
-        },
         verbose: o.verbose,
         ..Default::default()
     };
+    if let Some(p) = &o.base {
+        let (index, single) = build_base(p)?;
+        b.base = Some(index);
+        b.base_unnamed = single && !root_is_dir;
+    }
     let mut entries = Vec::new();
     let raw;
 
@@ -543,7 +671,11 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
         });
         raw = bytes.len() as u64;
     } else {
-        let (ids, hash, size) = chunk_file(input, &mut b)?;
+        let name = input
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "data".into());
+        let (ids, hash, size) = chunk_file(&name, input, &mut b)?;
         if o.verbose {
             eprintln!(
                 "  + {}  {}  ({} chunk{})",
@@ -553,10 +685,6 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
                 if ids.len() == 1 { "" } else { "s" }
             );
         }
-        let name = input
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "data".into());
         entries.push(Entry {
             name,
             kind: KIND_FILE,
@@ -679,24 +807,42 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
             .enumerate()
             .map(|(i, ids)| {
                 let mut data = Vec::new();
+                // Chunks stored as deltas are not the bytes that arrived, so
+                // the reported baseline is measured on the originals instead.
+                let mut raw_data: Option<Vec<u8>> = None;
                 for &id in ids {
                     if let ChunkRec::Seg { src, .. } = b.chunks[id as usize] {
-                        data.extend_from_slice(&b.sources[src as usize].bytes()?);
+                        let s = &b.sources[src as usize];
+                        let v = s.bytes()?;
+                        data.extend_from_slice(&v);
+                        match &s.orig {
+                            Some(o) => {
+                                let rd = raw_data
+                                    .get_or_insert_with(|| data[..data.len() - v.len()].to_vec());
+                                rd.extend_from_slice(o);
+                            }
+                            None => {
+                                if let Some(rd) = raw_data.as_mut() {
+                                    rd.extend_from_slice(&v);
+                                }
+                            }
+                        }
                     }
                 }
+                let raw_all: &[u8] = raw_data.as_deref().unwrap_or(&data);
                 // What `tar | zstd -19` would see: the bytes as they arrived,
                 // before any transform. On a small segment the baseline is
                 // measured whole (in parallel, so it costs no wall time); on a
                 // large one it is estimated from a probe.
-                let raw_len = data.len();
+                let raw_len = raw_all.len();
                 let exact = raw_len <= BASELINE_EXACT;
                 let raw_probe = if o.mode == Mode::Time {
                     Vec::new()
                 } else {
-                    crate::policy::sample(&data)
+                    crate::policy::sample(raw_all)
                 };
                 let raw_copy = if o.mode != Mode::Time && exact {
-                    Some(data.clone())
+                    Some(raw_all.to_vec())
                 } else {
                     None
                 };
@@ -887,6 +1033,7 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     }
 
     let mut from_base_bytes = 0u64;
+    let mut diffed_bytes = 0u64;
     let mut chunks: Vec<Chunk> = Vec::with_capacity(n);
     for (id, rec) in b.chunks.iter().enumerate() {
         match rec {
@@ -894,21 +1041,34 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
                 from_base_bytes += *len as u64;
                 chunks.push(Chunk {
                     orig_len: *len,
+                    slice_len: 0,
                     kind: CHUNK_IN_BASE,
                     segment: 0,
                     in_seg: 0,
                     base_file: *file,
                     base_off: *off,
+                    base_len: 0,
                 });
             }
-            ChunkRec::Seg { len, .. } => chunks.push(Chunk {
-                orig_len: *len,
-                kind: CHUNK_IN_SEGMENT,
-                segment: seg_of[id],
-                in_seg: in_seg[id],
-                base_file: 0,
-                base_off: 0,
-            }),
+            ChunkRec::Seg { len, delta, .. } => {
+                let (kind, orig_len, base_file, base_off, base_len) = match delta {
+                    Some(d) => {
+                        diffed_bytes += d.out_len as u64;
+                        (CHUNK_DELTA, d.out_len, d.file, d.off, d.len)
+                    }
+                    None => (CHUNK_IN_SEGMENT, *len, 0, 0, 0),
+                };
+                chunks.push(Chunk {
+                    orig_len,
+                    slice_len: *len,
+                    kind,
+                    segment: seg_of[id],
+                    in_seg: in_seg[id],
+                    base_file,
+                    base_off,
+                    base_len,
+                });
+            }
         }
     }
 
@@ -953,6 +1113,7 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
         unique_bytes: b.chunks.iter().map(|c| c.len() as u64).sum(),
         new_bytes,
         from_base_bytes,
+        diffed_bytes,
         transposed_segments: transposed.0,
         transposed_bytes: transposed.1,
         payload: offset,
@@ -1278,8 +1439,9 @@ impl<'a> ChunkCache<'a> {
             .iter()
             .filter_map(|&id| {
                 let c = &self.manifest.chunks[id as usize];
-                (c.kind == CHUNK_IN_SEGMENT && !self.cache.contains_key(&(nchunks + c.segment)))
-                    .then_some(c.segment)
+                (matches!(c.kind, CHUNK_IN_SEGMENT | CHUNK_DELTA)
+                    && !self.cache.contains_key(&(nchunks + c.segment)))
+                .then_some(c.segment)
             })
             .collect();
         sids.sort_unstable();
@@ -1332,19 +1494,73 @@ impl<'a> ChunkCache<'a> {
         out
     }
 
+    /// Cache decoded bytes under a chunk id, evicting everything if the cache
+    /// would grow past its cap.
+    fn remember(&mut self, id: u32, bytes: Vec<u8>) {
+        if self.bytes + bytes.len() > CHUNK_CACHE_CAP {
+            self.cache.clear();
+            self.bytes = 0;
+        }
+        self.bytes += bytes.len();
+        self.cache.insert(id, bytes);
+    }
+
+    /// A chunk's stored bytes: its slice of the decoded segment, whether the
+    /// archive was preloaded or the segment has to be decoded now.
+    fn stored(&mut self, sid: u32, start: usize, len: usize) -> Result<Vec<u8>> {
+        let key = self.manifest.chunks.len() as u32 + sid;
+        if let Some(pre) = &self.preloaded {
+            let seg = pre
+                .get(sid as usize)
+                .with_context(|| format!("segment {sid} out of range"))?;
+            let end = start.checked_add(len).context("chunk overflow")?;
+            if end > seg.len() {
+                bail!("chunk points outside segment {sid}");
+            }
+            return Ok(seg[start..end].to_vec());
+        }
+        // Segments are cached under a key past the chunk id space: check that
+        // key, not the chunk id, or every chunk would decode its segment again.
+        if !self.cache.contains_key(&key) {
+            let s = self
+                .manifest
+                .segments
+                .get(sid as usize)
+                .with_context(|| format!("segment {sid} out of range"))?;
+            let outp = decode_segment(self.data, s, self.manifest.dict.as_deref(), sid as usize)?;
+            if self.bytes + outp.len() > CHUNK_CACHE_CAP {
+                self.cache.clear();
+                self.bytes = 0;
+            }
+            self.bytes += outp.len();
+            self.cache.insert(key, outp);
+        }
+        let seg = self
+            .cache
+            .get(&key)
+            .with_context(|| format!("segment {sid} not cached"))?;
+        let end = start.checked_add(len).context("chunk overflow")?;
+        if end > seg.len() {
+            bail!("chunk points outside segment {sid}");
+        }
+        Ok(seg[start..end].to_vec())
+    }
+
     fn get(&mut self, id: u32) -> Result<&[u8]> {
         let c = self
             .manifest
             .chunks
             .get(id as usize)
             .with_context(|| format!("chunk {id} out of range"))?;
-        let (kind, sid, start, len, bfile, boff) = (
+        let (kind, sid, start, slice, len, bfile, boff, blen) = (
             c.kind,
             c.segment,
             c.in_seg as usize,
+            c.slice_len as usize,
             c.orig_len as usize,
             c.base_file,
             c.base_off,
+            c.base_len as usize,
         );
 
         if kind == CHUNK_IN_BASE {
@@ -1356,12 +1572,26 @@ impl<'a> ChunkCache<'a> {
             if out.len() != len {
                 bail!("reference chunk {id} has the wrong length");
             }
-            if self.bytes + out.len() > CHUNK_CACHE_CAP {
-                self.cache.clear();
-                self.bytes = 0;
+            self.remember(id, out);
+            return Ok(self.cache.get(&id).unwrap());
+        }
+
+        if kind == CHUNK_DELTA {
+            if self.cache.contains_key(&id) {
+                return Ok(self.cache.get(&id).unwrap());
             }
-            self.bytes += out.len();
-            self.cache.insert(id, out);
+            let stream = self.stored(sid, start, slice)?;
+            let reader = self
+                .base
+                .as_ref()
+                .context("chunk needs a reference that was not opened")?;
+            let region = reader.read(bfile, boff, blen)?;
+            if region.len() != blen {
+                bail!("reference region for chunk {id} has the wrong length");
+            }
+            let out = delta::apply(&stream, &region, len)
+                .with_context(|| format!("delta chunk {id} cannot be rebuilt"))?;
+            self.remember(id, out);
             return Ok(self.cache.get(&id).unwrap());
         }
 
@@ -1369,15 +1599,13 @@ impl<'a> ChunkCache<'a> {
             let seg = pre
                 .get(sid as usize)
                 .with_context(|| format!("segment {sid} out of range"))?;
-            let end = start.checked_add(len).context("chunk overflow")?;
+            let end = start.checked_add(slice).context("chunk overflow")?;
             if end > seg.len() {
                 bail!("chunk {id} points outside its segment");
             }
             return Ok(&seg[start..end]);
         }
 
-        // Segments are cached under a key past the chunk id space: check that
-        // key, not the chunk id, or every chunk would decode its segment again.
         let key = self.manifest.chunks.len() as u32 + sid;
         if !self.cache.contains_key(&key) {
             let s = self
@@ -1398,7 +1626,7 @@ impl<'a> ChunkCache<'a> {
             .cache
             .get(&key)
             .with_context(|| format!("segment {sid} not cached"))?;
-        let end = start.checked_add(len).context("chunk overflow")?;
+        let end = start.checked_add(slice).context("chunk overflow")?;
         if end > seg.len() {
             bail!("chunk {id} points outside its segment");
         }

@@ -188,6 +188,97 @@ fn delta_roundtrip_and_tiny_archive() {
 }
 
 #[test]
+fn an_edit_costs_the_bytes_it_touched() {
+    // Incompressible bytes with one flipped bit in the middle. Chunk-level
+    // dedupe alone would re-store the whole touched chunk; the delta must
+    // store the edit.
+    let t = Temp::new("edit");
+    let base = t.path().join("base");
+    let new = t.path().join("new");
+    fs::create_dir_all(&base).unwrap();
+    fs::create_dir_all(&new).unwrap();
+
+    let mut data: Vec<u8> = (0..4u32 << 20)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    fs::write(base.join("disk.img"), &data).unwrap();
+    let at = data.len() / 2;
+    data[at] ^= 0xff;
+    fs::write(new.join("disk.img"), &data).unwrap();
+
+    ok(sca(&[
+        "-q",
+        "--delta",
+        base.to_str().unwrap(),
+        new.to_str().unwrap(),
+    ]));
+    let arch = PathBuf::from(format!("{}.sca", new.display()));
+    let size = fs::metadata(&arch).unwrap().len();
+    assert!(
+        size < 64 * 1024,
+        "one edit in 4 MiB should cost bytes, not a chunk: {size} bytes"
+    );
+
+    // And it must rebuild exactly.
+    ok(sca(&[
+        "-q",
+        "-t",
+        "--delta",
+        base.to_str().unwrap(),
+        arch.to_str().unwrap(),
+    ]));
+    let out = t.path().join("out");
+    fs::rename(&new, &out).unwrap();
+    ok(sca(&[
+        "-q",
+        "--delta",
+        base.to_str().unwrap(),
+        arch.to_str().unwrap(),
+    ]));
+    assert_eq!(
+        fs::read(t.path().join("new").join("disk.img")).unwrap(),
+        data
+    );
+}
+
+#[test]
+fn corrupt_delta_is_rejected() {
+    let t = Temp::new("baddelta");
+    let base = t.path().join("base");
+    let new = t.path().join("new");
+    fs::create_dir_all(&base).unwrap();
+    fs::create_dir_all(&new).unwrap();
+    let data: Vec<u8> = (0..2u32 << 20)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    fs::write(base.join("img"), &data).unwrap();
+    let mut edited = data.clone();
+    edited[1234] ^= 0xff;
+    fs::write(new.join("img"), &edited).unwrap();
+
+    ok(sca(&[
+        "-q",
+        "--delta",
+        base.to_str().unwrap(),
+        new.to_str().unwrap(),
+    ]));
+    let arch = PathBuf::from(format!("{}.sca", new.display()));
+    let mut bytes = fs::read(&arch).unwrap();
+    let last = bytes.len() - 10;
+    bytes[last] ^= 0xff;
+    fs::write(&arch, &bytes).unwrap();
+
+    let out = sca(&[
+        "-q",
+        "-t",
+        "--delta",
+        base.to_str().unwrap(),
+        arch.to_str().unwrap(),
+    ]);
+    assert!(!out.status.success(), "corrupt delta must be detected");
+}
+
+#[test]
 fn delta_requires_the_right_reference() {
     let t = Temp::new("badref");
     let base = t.path().join("base");

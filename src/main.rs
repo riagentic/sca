@@ -11,6 +11,7 @@ mod archive;
 mod chunk;
 mod cm;
 mod container;
+mod delta;
 mod engines;
 mod fields;
 mod policy;
@@ -228,7 +229,11 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
         );
 
         let mut lines: Vec<(String, String)> = Vec::new();
-        let saved = info.raw.saturating_sub(info.unique_bytes);
+        // Bytes that a delta rebuilt are accounted for by the delta line, so
+        // dedupe must not claim them: it explains duplicates only.
+        let saved = info
+            .raw
+            .saturating_sub(info.unique_bytes + info.diffed_bytes);
         if saved > 0 {
             lines.push((
                 "dedupe".into(),
@@ -239,13 +244,21 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
                 ),
             ));
         }
-        if info.from_base_bytes > 0 {
+        if info.from_base_bytes > 0 || info.diffed_bytes > 0 {
+            let mut how = Vec::new();
+            if info.from_base_bytes > 0 {
+                how.push(format!("{} exact", human(info.from_base_bytes)));
+            }
+            if info.diffed_bytes > 0 {
+                how.push(format!("{} diffed", human(info.diffed_bytes)));
+            }
+            let total = info.from_base_bytes + info.diffed_bytes;
             lines.push((
                 "delta".into(),
                 format!(
                     "{} came from the reference tree ({})",
-                    pct(info.from_base_bytes, info.raw),
-                    human(info.from_base_bytes)
+                    pct(total, info.raw),
+                    how.join(", ")
                 ),
             ));
         }
@@ -460,7 +473,8 @@ fn pct(part: u64, whole: u64) -> String {
     }
     let v = 100.0 * part as f64 / whole as f64;
     if v >= 10.0 {
-        format!("{v:.0}%")
+        // Round down: a receipt must never overstate what was saved.
+        format!("{:.0}%", v.floor())
     } else {
         format!("{v:.1}%")
     }
