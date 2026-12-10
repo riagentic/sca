@@ -18,6 +18,7 @@ use crate::container::{
     Manifest, Segment,
 };
 use crate::engines::Engine;
+use crate::fields;
 use crate::policy::{Chooser, Mode};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -52,6 +53,8 @@ pub struct UnpackInfo {
 pub struct Options {
     pub mode: Mode,
     pub base: Option<PathBuf>,
+    /// Try the field transpose on line-oriented segments.
+    pub transform: bool,
 }
 
 impl Default for Options {
@@ -59,6 +62,7 @@ impl Default for Options {
         Self {
             mode: Mode::Balanced,
             base: None,
+            transform: true,
         }
     }
 }
@@ -219,6 +223,17 @@ where
         }
     }
     Ok(total)
+}
+
+/// Would the transpose actually pay for itself? Measure with a fast codec.
+fn worth_transposing(raw: &[u8], transposed: &[u8]) -> bool {
+    let a = zstd::bulk::compress(raw, 1)
+        .map(|v| v.len())
+        .unwrap_or(raw.len());
+    let b = zstd::bulk::compress(transposed, 1)
+        .map(|v| v.len())
+        .unwrap_or(transposed.len());
+    b + 64 < a - a / 100
 }
 
 fn chunk_file(path: &Path, b: &mut Builder) -> Result<(Vec<u32>, [u8; 8], u64)> {
@@ -552,7 +567,7 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
         .num_threads(threads)
         .build()
         .context("cannot start worker pool")?;
-    let results: Vec<Result<(u8, Vec<u8>)>> = pool.install(|| {
+    let results: Vec<Result<(u8, u8, Vec<u8>)>> = pool.install(|| {
         tasks
             .par_iter()
             .map(|ids| {
@@ -562,8 +577,20 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
                         data.extend_from_slice(&b.sources[src as usize].bytes()?);
                     }
                 }
+                // Transpose the whole segment, not one file: columns only pay
+                // off when many records share a shape.
+                let mut transform = 0u8;
+                if o.transform {
+                    if let Some(d) = fields::detect(&data) {
+                        let t = fields::encode(&data, d);
+                        if worth_transposing(&data, &t) {
+                            data = t;
+                            transform = 1;
+                        }
+                    }
+                }
                 let (engine, out) = chooser.compress(&data);
-                Ok((engine as u8, out))
+                Ok((engine as u8, transform, out))
             })
             .collect()
     });
@@ -573,7 +600,7 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     let mut offset = 0u64;
     let mut hist: HashMap<&'static str, usize> = HashMap::new();
     for (r, ids) in results.into_iter().zip(&tasks) {
-        let (engine, out) = r?;
+        let (engine, transform, out) = r?;
         let orig: u32 = ids.iter().map(|&id| b.chunks[id as usize].len()).sum();
         *hist
             .entry(Engine::from_id(engine).unwrap().name())
@@ -582,6 +609,7 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
             orig_len: orig,
             comp_len: out.len() as u32,
             engine,
+            transform,
             offset,
         });
         offset += out.len() as u64;
@@ -886,8 +914,14 @@ impl<'a> ChunkCache<'a> {
             }
             let engine =
                 Engine::from_id(eng).with_context(|| format!("unknown engine id {eng}"))?;
-            let outp =
+            let raw =
                 engine.decompress(&self.data[off..end], olen, self.manifest.dict.as_deref())?;
+            let outp = if s.transform == 0 {
+                raw
+            } else {
+                fields::decode(&raw)
+                    .with_context(|| format!("field transform: corrupt in segment {sid}"))?
+            };
             if outp.len() != olen {
                 bail!("segment {sid} decoded to the wrong length");
             }

@@ -12,7 +12,7 @@ best codec per segment, and can store only what differs from a reference. The
 file records what it did, so **decompression never needs a flag**: any `sca`
 decodes any `.sca`.
 
-Status: **v0.3 (alpha)**. The container is versioned; the policy and the native
+Status: **v0.4 (alpha)**. The container is versioned; the policy and the native
 engine are the parts that will grow.
 
 ## Build
@@ -82,7 +82,13 @@ Four ideas, each independent:
    on every platform. It wins on text-like data up to a few MiB (JSON logs,
    small documents) and steps aside above that, where a 64 MiB LZ window wins.
 
-5. **A self-describing container.**
+5. **A transpose for structured text.**
+   When every line has the same field count, the segment is stored column by
+   column: all timestamps together, all levels together. LZ then sees values
+   that are alike instead of lines that are alike. It only applies when a
+   compression test says it wins, and it reverses exactly.
+
+6. **A self-describing container.**
    `magic | version | mode | zstd(manifest) | blake3 | data`. Engine ids are
    stable bytes, so a file made today decodes forever. See
    [docs/FORMAT.md](docs/FORMAT.md).
@@ -99,7 +105,7 @@ encode seconds.
 
 | corpus | `tar\|zstd-19` | `tar\|zstd-3` | `tar\|xz-9` | `sca --balanced` | `sca --size` |
 |---|---|---|---|---|---|
-| 400 JSON logs, 1.8 MiB | 0.070 / 0.1 s | — | 0.065 / 0.1 s | **0.062** / 1.6 s | **0.062** / 5.0 s |
+| 400 JSON logs, 1.8 MiB | 0.069 / 0.1 s | — | 0.065 / 0.1 s | **0.040** / 2.0 s | **0.040** / 5.0 s |
 | enwik8, 95 MiB text | 25.71 / 49 s | 33.84 / 0.3 s | **23.71** / 62 s | **23.71** / 74 s | **23.71** / 248 s |
 | Rust source, 158 MiB | 15.23 / 37 s | 22.40 / 0.3 s | **8.80** / 35 s | **8.80** / 32 s | **8.80** / 144 s |
 
@@ -125,13 +131,14 @@ encode seconds.
 
 - On **large homogeneous** data `sca` matches the best single tool; `--balanced`
   does it in the same time or faster, and never loses to a wrong guess.
-- On **small text-like data** the native engine wins: 6% over xz and 11% over
-  zstd on JSON logs, 2% over both on a 10 MiB text slice.
+- On **structured logs** the column transpose wins big: 38% under xz and 42%
+  under zstd, still one command.
+- On **small text** the native engine wins: 2% over both on a 10 MiB slice.
 - On **large text** the LZ window wins; the policy measures that and picks xz.
 - **Delta is the real win**: 17× over the best single tool.
 - `--size` is a true best-of, so it costs the sum of its candidates.
 
-## Limitations (v0.3)
+## Limitations (v0.4)
 
 - The image is built in memory; very large inputs need RAM.
 - Segments are capped at 256 MiB.
@@ -147,7 +154,7 @@ encode seconds.
 - [x] `sca-cm`: a native context-mixing engine
 - [ ] Sharded prior: compress small files like large ones
 - [ ] A second mixer stage and a longer match model for cm
-- [ ] Columnar transform for JSON/CSV
+- [x] Columnar transform for JSON/CSV
 - [ ] Streaming pack/unpack
 
 ## License

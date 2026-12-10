@@ -17,7 +17,7 @@
 use anyhow::{Context, Result, bail};
 
 pub const MAGIC: &[u8; 4] = b"SCA1";
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 
 pub const KIND_FILE: u8 = 0;
 pub const KIND_DIR: u8 = 1;
@@ -58,6 +58,8 @@ pub struct Segment {
     pub orig_len: u32,
     pub comp_len: u32,
     pub engine: u8,
+    /// 0 = raw, 1 = field-transposed (see `fields.rs`).
+    pub transform: u8,
     pub offset: u64,
 }
 
@@ -198,6 +200,7 @@ pub fn encode_header(m: &Manifest) -> Vec<u8> {
         b.u32(s.orig_len);
         b.u32(s.comp_len);
         b.u8(s.engine);
+        b.u8(s.transform);
         b.u64(s.offset);
     }
 
@@ -349,6 +352,7 @@ pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
             orig_len: m.u32()?,
             comp_len: m.u32()?,
             engine: m.u8()?,
+            transform: m.u8()?,
             offset: m.u64()?,
         });
     }
@@ -443,6 +447,7 @@ mod tests {
                 orig_len: 10,
                 comp_len: 10,
                 engine: 0,
+                transform: 0,
                 offset: 0,
             }],
         }

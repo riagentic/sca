@@ -203,3 +203,41 @@ fn delta_requires_the_right_reference() {
         "a wrong reference must be rejected"
     );
 }
+
+#[test]
+fn structured_logs_roundtrip_through_the_transpose() {
+    let t = Temp::new("fields");
+    let src = t.path().join("logs");
+    fs::create_dir_all(&src).unwrap();
+    let mut csv = String::from("ts,user,level,path,ms\n");
+    for i in 0..800 {
+        csv.push_str(&format!(
+            "{},u{},{},/api/v1/{},{}\n",
+            1700000000 + i,
+            i % 7,
+            if i % 11 == 0 { "WARN" } else { "INFO" },
+            i % 13,
+            i % 50
+        ));
+    }
+    fs::write(src.join("a.csv"), &csv).unwrap();
+    fs::write(src.join("b.csv"), &csv).unwrap();
+
+    ok(sca(&["-q", src.to_str().unwrap()]));
+    let arch = PathBuf::from(format!("{}.sca", src.display()));
+    ok(sca(&["-q", "-t", arch.to_str().unwrap()]));
+
+    let orig = t.path().join("orig");
+    fs::rename(&src, &orig).unwrap();
+    ok(sca(&["-q", arch.to_str().unwrap()]));
+    assert_eq!(fs::read(src.join("a.csv")).unwrap(), csv.as_bytes());
+    assert_eq!(fs::read(src.join("b.csv")).unwrap(), csv.as_bytes());
+
+    // The transpose must have fired: the archive is far smaller than the raw text.
+    let size = fs::metadata(&arch).unwrap().len();
+    assert!(
+        size * 8 < csv.len() as u64,
+        "archive {size} vs raw {}",
+        csv.len()
+    );
+}

@@ -1,4 +1,4 @@
-# The `.sca` container (version 2)
+# The `.sca` container (version 3)
 
 Little-endian throughout. One version byte; decoders refuse versions they do
 not know rather than guessing.
@@ -6,7 +6,7 @@ not know rather than guessing.
 ```
 offset  field
 0       magic    "SCA1"                 4 bytes
-4       version  u8 = 2
+4       version  u8 = 3
 5       mode     u8  0=time 1=balanced 2=size   (a record, not an input)
 6       flags    u8  bit0 root is dir, bit1 has base, bit2 has dict
 7       -        u8  reserved, zero
@@ -65,11 +65,15 @@ in the table no matter how many files reference it.
 orig_len  u32
 comp_len  u32
 engine    u8   0=store 1=lz4 2=zstd 3=xz 4=brotli 5=zstd+dict 6=cm
+transform u8   0=none 1=field transpose (see src/fields.rs)
 offset    u64  byte offset into the data region
 ```
 
 `cm` payloads start with one byte holding the log2 of the counter table size
 (16..24), so the decoder builds exactly the model the encoder used.
+
+A segment marked `transform = 1` holds the field-transposed form of its chunks.
+Decoding a chunk first transposes the whole segment back, then slices it.
 
 A segment covers a run of chunks; `orig_len` is their sum. Decoding a chunk
 means decoding its segment (cached) and slicing `in_seg..in_seg+orig_len`.
@@ -94,6 +98,7 @@ be given the reference; it re-computes the identity and refuses a mismatch.
 - the manifest decompresses to exactly `mraw` bytes
 - every segment fits inside the data region
 - every chunk fits inside its segment, or its base is present
+- every transform id is known
 - every entry's chunk ids exist
 - every file's content hash matches after decoding
 

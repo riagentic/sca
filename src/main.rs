@@ -12,6 +12,7 @@ mod chunk;
 mod cm;
 mod container;
 mod engines;
+mod fields;
 mod policy;
 
 use anyhow::{Context, Result, bail};
@@ -32,6 +33,7 @@ struct Opts {
     quiet: bool,
     budget: Option<String>,
     delta: Option<PathBuf>,
+    raw: bool,
     path: Option<PathBuf>,
     bench: Vec<PathBuf>,
 }
@@ -48,6 +50,7 @@ impl Default for Opts {
             quiet: false,
             budget: None,
             delta: None,
+            raw: false,
             path: None,
             bench: Vec::new(),
         }
@@ -97,6 +100,7 @@ fn run() -> Result<i32> {
                 let v = args.get(i).context("--budget needs a value (e.g. 30s)")?;
                 o.budget = Some(v.clone());
             }
+            "--raw" => o.raw = true,
             "-f" | "--force" => o.force = true,
             "--rm" => o.rm = true,
             "--no-verify" => o.verify = false,
@@ -172,6 +176,7 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
         &archive::Options {
             mode: o.mode,
             base: o.delta.clone(),
+            transform: !o.raw,
         },
     )?;
 
@@ -311,7 +316,14 @@ fn bench_one(path: &Path, _default: Mode) -> Result<()> {
     );
     for mode in modes {
         let t0 = Instant::now();
-        let (image, info) = archive::pack(path, &archive::Options { mode, base: None })?;
+        let (image, info) = archive::pack(
+            path,
+            &archive::Options {
+                mode,
+                base: None,
+                transform: true,
+            },
+        )?;
         let enc = t0.elapsed();
         let t1 = Instant::now();
         let raw = archive::verify(&image, None)?;
@@ -375,6 +387,7 @@ MODES (encoder hints; the file records what was done)
 
 OPTIONS
   --delta <ref>               store only what differs from a reference tree
+  --raw                       do not transpose line-oriented files
   --budget <dur>              time budget, e.g. 30s (advisory in v0)
   -f, --force                 overwrite an existing output
   --rm                        remove the source after success
