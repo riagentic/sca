@@ -31,6 +31,8 @@ struct Opts {
     test: bool,
     list: bool,
     quiet: bool,
+    verbose: bool,
+    jobs: Option<usize>,
     budget: Option<String>,
     delta: Option<PathBuf>,
     raw: bool,
@@ -48,6 +50,8 @@ impl Default for Opts {
             test: false,
             list: false,
             quiet: false,
+            verbose: false,
+            jobs: None,
             budget: None,
             delta: None,
             raw: false,
@@ -107,6 +111,12 @@ fn run() -> Result<i32> {
             "-t" | "--test" => o.test = true,
             "-l" | "--list" => o.list = true,
             "-q" | "--quiet" => o.quiet = true,
+            "-v" | "--verbose" => o.verbose = true,
+            "-j" | "--jobs" => {
+                i += 1;
+                let v = args.get(i).context("--jobs needs a number")?;
+                o.jobs = Some(v.parse().context("--jobs needs a number")?);
+            }
             "bench" if i == 0 => bench = true,
             _ if a.starts_with('-') && a != "-" => bail!("unknown option: {a}"),
             _ => {
@@ -177,6 +187,8 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
             mode: o.mode,
             base: o.delta.clone(),
             transform: !o.raw,
+            verbose: o.verbose && !o.quiet,
+            jobs: o.jobs,
         },
     )?;
 
@@ -289,7 +301,7 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
     let image = std::fs::read(input).with_context(|| format!("read {}", input.display()))?;
 
     if o.test {
-        let raw = archive::verify(&image, o.delta.as_deref())?;
+        let raw = archive::verify(&image, o.delta.as_deref(), o.verbose && !o.quiet, o.jobs)?;
         if !o.quiet {
             println!("ok  {}  {} verified", input.display(), human(raw));
         }
@@ -336,13 +348,20 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
         remove_any(&tmp)?;
     }
 
-    let info = archive::unpack(&image, &tmp, o.delta.as_deref())?;
+    let info = archive::unpack(
+        &image,
+        &tmp,
+        o.delta.as_deref(),
+        o.verbose && !o.quiet,
+        o.jobs,
+    )?;
     std::fs::rename(&tmp, &out).with_context(|| format!("rename to {}", out.display()))?;
 
     if o.verify {
         // Re-read the image, not the output: this proves the file can be
         // decoded by a different process on a clean path.
-        archive::verify(&image, o.delta.as_deref()).context("post-write verification failed")?;
+        archive::verify(&image, o.delta.as_deref(), false, o.jobs)
+            .context("post-write verification failed")?;
     }
 
     if !o.quiet {
@@ -382,11 +401,13 @@ fn bench_one(path: &Path, _default: Mode) -> Result<()> {
                 mode,
                 base: None,
                 transform: true,
+                verbose: false,
+                jobs: None,
             },
         )?;
         let enc = t0.elapsed();
         let t1 = Instant::now();
-        let raw = archive::verify(&image, None)?;
+        let raw = archive::verify(&image, None, false, None)?;
         let dec = t1.elapsed();
         let engines = info
             .engines
@@ -463,6 +484,8 @@ OPTIONS
   --delta <ref>               store only what differs from a reference tree
   --raw                       do not transpose line-oriented files
   --budget <dur>              time budget, e.g. 30s (advisory in v0)
+  -j, --jobs <n>              worker threads (default: all cores)
+  -v, --verbose               print files and segments as they are processed
   -f, --force                 overwrite an existing output
   --rm                        remove the source after success
   --no-verify                 skip post-write verification

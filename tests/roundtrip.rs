@@ -113,6 +113,29 @@ fn corrupt_archive_is_rejected() {
 }
 
 #[test]
+fn single_file_roundtrip() {
+    let t = Temp::new("file");
+    let src = t.path().join("notes.txt");
+    let text = "a line of notes\n".repeat(120_000);
+    fs::write(&src, &text).unwrap();
+
+    ok(sca(&["-q", src.to_str().unwrap()]));
+    let arch = PathBuf::from(format!("{}.sca", src.display()));
+    ok(sca(&["-q", "-t", arch.to_str().unwrap()]));
+
+    // The source is still there, so decoding must refuse to clobber it.
+    let refuse = sca(&["-q", arch.to_str().unwrap()]);
+    assert!(
+        !refuse.status.success(),
+        "decoding over the source needs -f"
+    );
+
+    ok(sca(&["-q", "-f", arch.to_str().unwrap()]));
+    assert_eq!(fs::read(&src).unwrap(), text.as_bytes());
+    assert!(src.is_file(), "a file archive decodes to a file, not a dir");
+}
+
+#[test]
 fn delta_roundtrip_and_tiny_archive() {
     let t = Temp::new("delta");
     let base = t.path().join("base");
@@ -280,5 +303,60 @@ fn summary_shows_where_the_saving_came_from() {
     assert!(
         text.contains("compress"),
         "summary has no compress line:\n{text}"
+    );
+}
+
+#[test]
+fn verbose_prints_progress_and_jobs_sets_workers() {
+    let t = Temp::new("verbose");
+    let src = t.path().join("data");
+    fs::create_dir_all(&src).unwrap();
+    let mut csv = String::from("ts,user,level,ms\n");
+    for i in 0..4000 {
+        csv.push_str(&format!(
+            "{},u{},{},{}\n",
+            1700000000 + i,
+            i % 9,
+            i % 40,
+            i % 7
+        ));
+    }
+    fs::write(src.join("a.csv"), &csv).unwrap();
+
+    // Default: nothing on stderr, the receipt on stdout.
+    let out = sca(&[src.to_str().unwrap()]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    ok(out);
+    assert!(text.contains("zstd-19"), "report missing:\n{text}");
+    assert!(err.is_empty(), "stderr was not quiet by default:\n{err}");
+
+    // Verbose goes to stderr and leaves the receipt on stdout.
+    let arch = PathBuf::from(format!("{}.sca", src.display()));
+    let out = sca(&["-f", "-v", "-j", "1", src.to_str().unwrap()]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    ok(out);
+    assert!(err.contains("seg "), "no segment progress:\n{err}");
+    assert!(err.contains("1 threads"), "jobs was not applied:\n{err}");
+    assert!(err.contains(" + "), "no per-file progress:\n{err}");
+    assert!(
+        text.contains("zstd-19"),
+        "verbose broke the report:\n{text}"
+    );
+
+    // Decoding reports segments and files the same way.
+    let dec = t.path().join("dec");
+    fs::create_dir_all(&dec).unwrap();
+    let copy = dec.join("d.sca");
+    fs::copy(&arch, &copy).unwrap();
+    let out = sca(&["-v", copy.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    ok(out);
+    assert!(err.contains("decoded"), "no decode header:\n{err}");
+    assert!(err.contains("→ a.csv"), "no per-file decode line:\n{err}");
+    assert_eq!(
+        fs::read(dec.join("d").join("a.csv")).unwrap(),
+        csv.as_bytes()
     );
 }

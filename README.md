@@ -26,7 +26,7 @@ logs/ → logs.sca   balanced   2.0s   [zstd×1]
 compressor actually had to beat. When copies or a reference tree are involved,
 the `dedupe` and `delta` lines account for them first.
 
-Status: **v0.5 (alpha)**. The container is versioned; the policy and the native
+Status: **v0.6 (alpha)**. The container is versioned; the policy and the native
 engine are the parts that will grow.
 
 ## Build
@@ -56,7 +56,12 @@ sca bench <path>...         compare all modes on real data
 -t, --test                  verify an archive without writing
 -l, --list                  list archive contents
 -q, --quiet                 errors only
+-v, --verbose               progress per file and per segment
+-j, --jobs <n>              worker threads (default: all cores, RAM-capped)
 ```
+
+A file archive decodes back to that file; a directory archive decodes to a
+directory.
 
 Safety: never deletes the source unless `--rm`; never overwrites without `-f`;
 writes atomically (`.tmp` then rename); verifies by re-decoding after packing;
@@ -74,9 +79,28 @@ sca --delta old/ new.sca    # decode: the reference is required and checked
 The reference is identified by a content hash. A missing or different
 reference is a hard error, never silent corruption.
 
+## Speed
+
+Both directions use every core the work allows:
+
+- **Compression** packs independent segments in parallel. The default is one
+  worker per core, capped by half of available RAM (a worker running xz-9 can
+  need ~700 MiB) and overridable with `-j`. Progress per segment is available
+  with `-v`.
+- **Decompression** decodes segments in parallel. Archives up to 1 GiB decoded
+  are decoded whole, up front; larger ones are decoded in ≤512 MiB batches
+  interleaved with writes, so memory stays bounded.
+- One segment is one engine stream, and engines are single-threaded. A single
+  huge file therefore cannot outrun one core — `sca` reports the engine it
+  chose, so this is visible rather than surprising.
+- Measured on a loaded 32-thread host: 111 MiB of JSON logs in 16 segments
+  compressed in 32.5 s with `-j 8`, 38 s with `-j 4`, 58 s with `-j 32`
+  (SMT contention); decode of the same archive took 0.13–0.18 s either way.
+  `-j` exists precisely because the best number is workload-dependent.
+
 ## How it works
 
-Four ideas, each independent:
+Six ideas, each independent:
 
 1. **Chunk for dedupe, segment for compression.**
    Content-defined chunks (~1 MiB) are hashed and stored once. Runs of new
@@ -159,7 +183,11 @@ encode seconds.
 
 ## Limitations (v0.5)
 
-- The image is built in memory; very large inputs need RAM.
+- The image is built in memory; very large inputs need RAM. Decoding also
+  keeps up to 1 GiB of decoded segments when the archive fits that budget, or
+  ≤512 MiB in batches when it does not.
+- `-j` overrides the RAM-based worker cap; on a small machine, ask for fewer
+  workers, not more.
 - Segments are capped at 256 MiB.
 - `--time` skips the baseline entirely (there is nothing to compare: zstd is
   also the engine), so it prints no `zstd-19` figure.
@@ -179,6 +207,7 @@ encode seconds.
 - [ ] A second mixer stage and a longer match model for cm
 - [x] Columnar transform for JSON/CSV
 - [x] Per-run receipt: dedupe, delta, transpose, and a zstd-19 baseline
+- [x] Parallel compression and decompression, `-v` progress, `-j` workers
 - [ ] Streaming pack/unpack
 
 ## License

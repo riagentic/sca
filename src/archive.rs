@@ -35,6 +35,20 @@ const CALIBRATION_SAMPLES: usize = 6;
 /// segment; above it, it is estimated from the probe. Measuring a whole
 /// 256 MiB segment with zstd would slow every large run down for a report.
 const BASELINE_EXACT: usize = 16 << 20;
+/// Rough peak memory one compressing worker needs at xz-9, the heaviest
+/// candidate: a 64 MiB dictionary plus the match finder. Workers are capped
+/// by RAM so that a 32-core machine with 8 GiB does not swap.
+const ENGINE_MEM: u64 = 700 << 20;
+/// Decoded bytes small enough to hold whole: unpack then decodes every segment
+/// in parallel up front. Above it, segments are decoded per batch on demand,
+/// so memory stays bounded on archives larger than RAM.
+const PRELOAD_CAP: u64 = 1 << 30;
+/// Chunks are decoded in runs of at most this many bytes, so one huge file is
+/// still decoded in parallel without being held in memory all at once.
+const PREPARE_BATCH: usize = 512 << 20;
+/// Decoded segments kept across files: reuse (dedupe) is common, but the
+/// cache must not become a second copy of the output.
+const CHUNK_CACHE_CAP: usize = 512 << 20;
 
 /// Grow a probe's size to the whole segment.
 fn scale(probe_len: usize, probe_bytes: usize, total: usize) -> u64 {
@@ -77,6 +91,10 @@ pub struct Options {
     pub base: Option<PathBuf>,
     /// Try the field transpose on line-oriented segments.
     pub transform: bool,
+    /// Print files and segments as they are processed (to stderr).
+    pub verbose: bool,
+    /// Worker threads; `None` means one per core, subject to a memory guard.
+    pub jobs: Option<usize>,
 }
 
 impl Default for Options {
@@ -85,6 +103,8 @@ impl Default for Options {
             mode: Mode::Balanced,
             base: None,
             transform: true,
+            verbose: false,
+            jobs: None,
         }
     }
 }
@@ -134,6 +154,7 @@ struct Builder {
     sources: Vec<Source>,
     seen: HashMap<[u8; 32], u32>,
     base: Option<BaseIndex>,
+    verbose: bool,
 }
 
 impl Builder {
@@ -316,6 +337,14 @@ fn walk(dir: &Path, prefix: &str, b: &mut Builder, entries: &mut Vec<Entry>) -> 
             raw += walk(&path, &rel, b, entries)?;
         } else {
             let (ids, hash, size) = chunk_file(&path, b)?;
+            if b.verbose {
+                eprintln!(
+                    "  + {rel}  {}  ({} chunk{})",
+                    crate::human(size),
+                    ids.len(),
+                    if ids.len() == 1 { "" } else { "s" }
+                );
+            }
             entries.push(Entry {
                 name: rel,
                 kind: KIND_FILE,
@@ -460,6 +489,22 @@ fn base_identity(root: &Path) -> Result<[u8; 32]> {
     Ok(*hasher.finalize().as_bytes())
 }
 
+/// Bytes the OS says are available without swapping. Used only to size the
+/// worker pool; `None` on platforms without `/proc`.
+fn available_memory() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = fs::read_to_string("/proc/meminfo").ok()?;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+                return Some(kb.saturating_mul(1024));
+            }
+        }
+    }
+    None
+}
+
 /// Build a complete `.sca` image in memory.
 pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     let md =
@@ -471,6 +516,7 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
             Some(p) => Some(build_base(p)?),
             None => None,
         },
+        verbose: o.verbose,
         ..Default::default()
     };
     let mut entries = Vec::new();
@@ -498,6 +544,15 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
         raw = bytes.len() as u64;
     } else {
         let (ids, hash, size) = chunk_file(input, &mut b)?;
+        if o.verbose {
+            eprintln!(
+                "  + {}  {}  ({} chunk{})",
+                input.display(),
+                crate::human(size),
+                ids.len(),
+                if ids.len() == 1 { "" } else { "s" }
+            );
+        }
         let name = input
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
@@ -579,12 +634,41 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     }
     chooser.calibrate(&cal);
 
-    // Compress segments in parallel, with a bounded pool: each task may hold
-    // a segment plus its compressed form.
-    let threads = std::thread::available_parallelism()
+    // Compress segments on every core by default. Two limits keep that safe:
+    // a worker may need ENGINE_MEM, and each task holds its segment plus a raw
+    // copy for the baseline. `--jobs` overrides the count, capped at the core
+    // count; the default also respects memory.
+    let cores = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(4)
-        .min(4);
+        .unwrap_or(4);
+    let seg_bytes: u64 = tasks
+        .iter()
+        .flat_map(|ids| ids.iter())
+        .map(|&id| b.chunks[id as usize].len() as u64)
+        .sum();
+    let max_seg = tasks
+        .iter()
+        .map(|ids| {
+            ids.iter()
+                .map(|&id| b.chunks[id as usize].len() as u64)
+                .sum::<u64>()
+        })
+        .max()
+        .unwrap_or(0);
+    let budget = available_memory().map(|m| m / 2).unwrap_or(4 << 30);
+    let per_task = max_seg.saturating_mul(4).max(ENGINE_MEM);
+    let by_mem = (budget / per_task).max(1) as usize;
+    let threads = o.jobs.unwrap_or(cores.min(by_mem)).clamp(1, cores);
+    if o.verbose {
+        eprintln!(
+            "sca: {} segments, {} to compress, {} threads ({} cores, {} free)",
+            tasks.len(),
+            crate::human(seg_bytes),
+            threads,
+            cores,
+            crate::human(budget.saturating_mul(2))
+        );
+    }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
@@ -592,7 +676,8 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     let results: Vec<Result<(u8, u8, Option<(u64, bool)>, u32, Vec<u8>)>> = pool.install(|| {
         tasks
             .par_iter()
-            .map(|ids| {
+            .enumerate()
+            .map(|(i, ids)| {
                 let mut data = Vec::new();
                 for &id in ids {
                     if let ChunkRec::Seg { src, .. } = b.chunks[id as usize] {
@@ -739,6 +824,25 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
                         }
                     }
                 }
+                if o.verbose {
+                    eprintln!(
+                        "  seg {:>4}/{}  {:>9} → {:>9}  {}{}{}",
+                        i + 1,
+                        tasks.len(),
+                        crate::human(stored as u64),
+                        crate::human(pick.1.len() as u64),
+                        pick.0.name().to_string(),
+                        if transform == 1 { "  +transpose" } else { "" },
+                        match baseline {
+                            Some((b, exact)) => format!(
+                                "  (zstd-19 {}{})",
+                                if exact { "" } else { "≈ " },
+                                crate::human(b)
+                            ),
+                            None => String::new(),
+                        }
+                    );
+                }
                 Ok((pick.0 as u8, transform, baseline, stored as u32, pick.1))
             })
             .collect()
@@ -860,23 +964,45 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
 }
 
 /// Decode an image and write it to `dest`.
-pub fn unpack(image: &[u8], dest: &Path, base: Option<&Path>) -> Result<UnpackInfo> {
+pub fn unpack(
+    image: &[u8],
+    dest: &Path,
+    base: Option<&Path>,
+    verbose: bool,
+    jobs: Option<usize>,
+) -> Result<UnpackInfo> {
     let t0 = Instant::now();
     let (m, data) = split(image)?;
     let base = open_base(&m, base)?;
+    // Decode the data before creating anything, so a corrupt archive never
+    // leaves a half-written tree behind.
+    let mut cache = ChunkCache::new(data, &m, base, verbose, jobs)?;
 
-    fs::create_dir_all(dest).with_context(|| format!("create {}", dest.display()))?;
+    // An archive of one file decodes to `dest` itself, not to a directory that
+    // holds it: `sca notes.txt` then `sca notes.txt.sca -f` round-trips.
+    let flat = m.flags & container::FLAG_ROOT_IS_DIR == 0;
+    if flat && m.entries.len() != 1 {
+        bail!(
+            "archive holds {} entries but is not marked as a directory",
+            m.entries.len()
+        );
+    }
+    if !flat {
+        fs::create_dir_all(dest).with_context(|| format!("create {}", dest.display()))?;
+    }
 
     // Directories first, then files, so parents always exist.
     for e in m.entries.iter().filter(|e| e.kind == KIND_DIR) {
         fs::create_dir_all(dest.join(&e.name)).with_context(|| format!("create dir {}", e.name))?;
     }
-
-    let mut cache = ChunkCache::new(data, &m, base);
     let mut raw = 0u64;
 
     for e in m.entries.iter().filter(|e| e.kind != KIND_DIR) {
-        let path = dest.join(&e.name);
+        let path = if flat {
+            dest.to_path_buf()
+        } else {
+            dest.join(&e.name)
+        };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -890,13 +1016,19 @@ pub fn unpack(image: &[u8], dest: &Path, base: Option<&Path>) -> Result<UnpackIn
                 let f =
                     File::create(&path).with_context(|| format!("create {}", path.display()))?;
                 let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
-                for &id in &e.chunks {
-                    let c = cache.get(id)?;
-                    hasher.update(c);
-                    w.write_all(c)?;
-                    raw += c.len() as u64;
+                for (a, b) in cache.batches(&e.chunks) {
+                    cache.prepare(&e.chunks[a..b])?;
+                    for &id in &e.chunks[a..b] {
+                        let c = cache.get(id)?;
+                        hasher.update(c);
+                        w.write_all(c)?;
+                        raw += c.len() as u64;
+                    }
                 }
                 w.flush()?;
+                if verbose {
+                    eprintln!("  → {}  {}", e.name, crate::human(e.size));
+                }
             }
             KIND_SYMLINK => {
                 let target = if e.chunks.is_empty() {
@@ -926,8 +1058,10 @@ pub fn unpack(image: &[u8], dest: &Path, base: Option<&Path>) -> Result<UnpackIn
     }
 
     // Directory metadata last: writing children changes dir mtimes.
-    for e in m.entries.iter().rev().filter(|e| e.kind == KIND_DIR) {
-        apply_meta(&dest.join(&e.name), e);
+    if !flat {
+        for e in m.entries.iter().rev().filter(|e| e.kind == KIND_DIR) {
+            apply_meta(&dest.join(&e.name), e);
+        }
     }
 
     Ok(UnpackInfo {
@@ -937,17 +1071,25 @@ pub fn unpack(image: &[u8], dest: &Path, base: Option<&Path>) -> Result<UnpackIn
 }
 
 /// Verify an image without writing anything.
-pub fn verify(image: &[u8], base: Option<&Path>) -> Result<u64> {
+pub fn verify(
+    image: &[u8],
+    base: Option<&Path>,
+    verbose: bool,
+    jobs: Option<usize>,
+) -> Result<u64> {
     let (m, data) = split(image)?;
     let base = open_base(&m, base)?;
-    let mut cache = ChunkCache::new(data, &m, base);
+    let mut cache = ChunkCache::new(data, &m, base, verbose, jobs)?;
     let mut raw = 0u64;
     for e in m.entries.iter().filter(|e| e.kind == KIND_FILE) {
         let mut hasher = blake3::Hasher::new();
-        for &id in &e.chunks {
-            let c = cache.get(id)?;
-            hasher.update(c);
-            raw += c.len() as u64;
+        for (a, b) in cache.batches(&e.chunks) {
+            cache.prepare(&e.chunks[a..b])?;
+            for &id in &e.chunks[a..b] {
+                let c = cache.get(id)?;
+                hasher.update(c);
+                raw += c.len() as u64;
+            }
         }
         if hash8_of(hasher) != e.hash {
             bail!("checksum mismatch for {}", e.name);
@@ -1014,23 +1156,180 @@ impl BaseReader {
     }
 }
 
+/// Decode one segment back to its original bytes: run the engine, then undo
+/// the field transform if the segment was transposed.
+fn decode_segment(data: &[u8], s: &Segment, dict: Option<&[u8]>, sid: usize) -> Result<Vec<u8>> {
+    let off = s.offset as usize;
+    let end = off
+        .checked_add(s.comp_len as usize)
+        .context("segment overflow")?;
+    if end > data.len() {
+        bail!("segment {sid} points outside the data region");
+    }
+    let engine =
+        Engine::from_id(s.engine).with_context(|| format!("unknown engine id {}", s.engine))?;
+    let stored = s.stored_len as usize;
+    let raw = engine.decompress(&data[off..end], stored, dict)?;
+    if raw.len() != stored {
+        bail!("segment {sid} decoded to the wrong length");
+    }
+    let out = if s.transform == 0 {
+        raw
+    } else {
+        fields::decode(&raw)
+            .with_context(|| format!("field transform: corrupt in segment {sid}"))?
+    };
+    if out.len() != s.orig_len as usize {
+        bail!("segment {sid} decoded to the wrong length");
+    }
+    Ok(out)
+}
+
 struct ChunkCache<'a> {
     data: &'a [u8],
     manifest: &'a Manifest,
     base: Option<BaseReader>,
     cache: HashMap<u32, Vec<u8>>,
     bytes: usize,
+    /// Whole decoded segments, when the archive fits in the preload budget.
+    /// Filled in parallel, then only sliced; `None` means decode on demand.
+    preloaded: Option<Vec<Vec<u8>>>,
+    pool: rayon::ThreadPool,
 }
 
 impl<'a> ChunkCache<'a> {
-    fn new(data: &'a [u8], manifest: &'a Manifest, base: Option<BaseReader>) -> Self {
-        Self {
+    fn new(
+        data: &'a [u8],
+        manifest: &'a Manifest,
+        base: Option<BaseReader>,
+        verbose: bool,
+        jobs: Option<usize>,
+    ) -> Result<Self> {
+        Self::new_with_cap(data, manifest, base, verbose, jobs, PRELOAD_CAP)
+    }
+
+    fn new_with_cap(
+        data: &'a [u8],
+        manifest: &'a Manifest,
+        base: Option<BaseReader>,
+        verbose: bool,
+        jobs: Option<usize>,
+        cap: u64,
+    ) -> Result<Self> {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        let threads = jobs.unwrap_or(cores).clamp(1, cores);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .context("cannot start worker pool")?;
+
+        let mut preloaded = None;
+        let total: u64 = manifest.segments.iter().map(|s| s.orig_len as u64).sum();
+        if total <= cap {
+            let t0 = Instant::now();
+            let dict = manifest.dict.as_deref();
+            let decoded: Result<Vec<Vec<u8>>> = pool.install(|| {
+                manifest
+                    .segments
+                    .par_iter()
+                    .enumerate()
+                    .map(|(sid, s)| decode_segment(data, s, dict, sid))
+                    .collect()
+            });
+            preloaded = Some(decoded?);
+            if verbose {
+                eprintln!(
+                    "sca: decoded {} segments ({}) in {:?} on {} threads",
+                    manifest.segments.len(),
+                    crate::human(total),
+                    t0.elapsed(),
+                    threads
+                );
+            }
+        } else if verbose {
+            eprintln!(
+                "sca: {} segments ({}) decoded in batches on {} threads",
+                manifest.segments.len(),
+                crate::human(total),
+                threads
+            );
+        }
+        Ok(Self {
             data,
             manifest,
             base,
             cache: HashMap::new(),
             bytes: 0,
+            preloaded,
+            pool,
+        })
+    }
+
+    /// Decode, in parallel, every segment these chunks need that is not
+    /// already cached. Called per batch before a run of chunks is written.
+    fn prepare(&mut self, ids: &[u32]) -> Result<()> {
+        if self.preloaded.is_some() {
+            return Ok(());
         }
+        let nchunks = self.manifest.chunks.len() as u32;
+        let mut sids: Vec<u32> = ids
+            .iter()
+            .filter_map(|&id| {
+                let c = &self.manifest.chunks[id as usize];
+                (c.kind == CHUNK_IN_SEGMENT && !self.cache.contains_key(&(nchunks + c.segment)))
+                    .then_some(c.segment)
+            })
+            .collect();
+        sids.sort_unstable();
+        sids.dedup();
+        if sids.is_empty() {
+            return Ok(());
+        }
+        let need: usize = sids
+            .iter()
+            .map(|&sid| self.manifest.segments[sid as usize].orig_len as usize)
+            .sum();
+        if self.bytes + need > CHUNK_CACHE_CAP {
+            self.cache.clear();
+            self.bytes = 0;
+        }
+        let dict = self.manifest.dict.as_deref();
+        let decoded: Result<Vec<(u32, Vec<u8>)>> = self.pool.install(|| {
+            sids.par_iter()
+                .map(|&sid| {
+                    let s = &self.manifest.segments[sid as usize];
+                    decode_segment(self.data, s, dict, sid as usize).map(|v| (sid, v))
+                })
+                .collect()
+        });
+        for (sid, data) in decoded? {
+            self.bytes += data.len();
+            self.cache.insert(nchunks + sid, data);
+        }
+        Ok(())
+    }
+
+    /// Split chunk ids into runs whose decoded bytes fit one prepare batch,
+    /// so a file larger than the cache is still decoded and written in pieces.
+    fn batches(&self, ids: &[u32]) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        let mut bytes = 0usize;
+        for (i, &id) in ids.iter().enumerate() {
+            let size = self.manifest.chunks[id as usize].orig_len as usize;
+            if i > start && bytes + size > PREPARE_BATCH {
+                out.push((start, i));
+                start = i;
+                bytes = 0;
+            }
+            bytes += size;
+        }
+        if start < ids.len() {
+            out.push((start, ids.len()));
+        }
+        out
     }
 
     fn get(&mut self, id: u32) -> Result<&[u8]> {
@@ -1057,7 +1356,7 @@ impl<'a> ChunkCache<'a> {
             if out.len() != len {
                 bail!("reference chunk {id} has the wrong length");
             }
-            if self.bytes + out.len() > (512 << 20) {
+            if self.bytes + out.len() > CHUNK_CACHE_CAP {
                 self.cache.clear();
                 self.bytes = 0;
             }
@@ -1066,50 +1365,35 @@ impl<'a> ChunkCache<'a> {
             return Ok(self.cache.get(&id).unwrap());
         }
 
-        if !self.cache.contains_key(&id) {
-            let segs = &self.manifest.segments;
-            let s = segs
+        if let Some(pre) = &self.preloaded {
+            let seg = pre
                 .get(sid as usize)
                 .with_context(|| format!("segment {sid} out of range"))?;
-            let (off, clen, olen, slen, eng) = (
-                s.offset as usize,
-                s.comp_len as usize,
-                s.orig_len as usize,
-                s.stored_len as usize,
-                s.engine,
-            );
-            let end = off.checked_add(clen).context("segment overflow")?;
-            if end > self.data.len() {
-                bail!("segment {sid} points outside the data region");
+            let end = start.checked_add(len).context("chunk overflow")?;
+            if end > seg.len() {
+                bail!("chunk {id} points outside its segment");
             }
-            let engine =
-                Engine::from_id(eng).with_context(|| format!("unknown engine id {eng}"))?;
-            let raw =
-                engine.decompress(&self.data[off..end], slen, self.manifest.dict.as_deref())?;
-            if raw.len() != slen {
-                bail!("segment {sid} decoded to the wrong length");
-            }
-            let outp = if s.transform == 0 {
-                raw
-            } else {
-                fields::decode(&raw)
-                    .with_context(|| format!("field transform: corrupt in segment {sid}"))?
-            };
-            if outp.len() != olen {
-                bail!("segment {sid} decoded to the wrong length");
-            }
-            if self.bytes + outp.len() > (512 << 20) {
+            return Ok(&seg[start..end]);
+        }
+
+        // Segments are cached under a key past the chunk id space: check that
+        // key, not the chunk id, or every chunk would decode its segment again.
+        let key = self.manifest.chunks.len() as u32 + sid;
+        if !self.cache.contains_key(&key) {
+            let s = self
+                .manifest
+                .segments
+                .get(sid as usize)
+                .with_context(|| format!("segment {sid} out of range"))?;
+            let outp = decode_segment(self.data, s, self.manifest.dict.as_deref(), sid as usize)?;
+            if self.bytes + outp.len() > CHUNK_CACHE_CAP {
                 self.cache.clear();
                 self.bytes = 0;
             }
             self.bytes += outp.len();
-            // Cache the whole segment under a key that cannot collide with a
-            // chunk id: chunk ids are < chunks.len(), so offset them.
-            let key = self.manifest.chunks.len() as u32 + sid;
             self.cache.insert(key, outp);
         }
 
-        let key = self.manifest.chunks.len() as u32 + sid;
         let seg = self
             .cache
             .get(&key)
@@ -1119,5 +1403,50 @@ impl<'a> ChunkCache<'a> {
             bail!("chunk {id} points outside its segment");
         }
         Ok(&seg[start..end])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The batched path (archives above the preload cap) must decode exactly
+    /// like the whole-archive path.
+    #[test]
+    fn batched_decode_matches_the_input() {
+        let dir = std::env::temp_dir().join(format!("sca-archive-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let src = dir.join("in");
+        fs::create_dir_all(&src).unwrap();
+        let mut text = String::new();
+        for i in 0..40_000 {
+            text.push_str(&format!(
+                "line {i}: the quick brown fox jumps over the lazy dog\n"
+            ));
+        }
+        fs::write(src.join("a.log"), &text).unwrap();
+
+        let opts = Options {
+            mode: crate::policy::Mode::Time,
+            verbose: false,
+            jobs: Some(1),
+            ..Default::default()
+        };
+        let (image, _) = pack(&src, &opts).unwrap();
+        let (m, data) = split(&image).unwrap();
+        let mut cache = ChunkCache::new_with_cap(data, &m, None, false, Some(1), 0).unwrap();
+        assert!(cache.preloaded.is_none(), "cap 0 must disable preloading");
+
+        let mut got = Vec::new();
+        for e in m.entries.iter().filter(|e| e.kind == KIND_FILE) {
+            for (a, b) in cache.batches(&e.chunks) {
+                cache.prepare(&e.chunks[a..b]).unwrap();
+                for &id in &e.chunks[a..b] {
+                    got.extend_from_slice(cache.get(id).unwrap());
+                }
+            }
+        }
+        assert_eq!(got, text.as_bytes());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
