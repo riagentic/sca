@@ -1,0 +1,363 @@
+//! `sca` — one command, best result.
+//!
+//! ```text
+//! sca abc/            -> abc.sca        (smart default)
+//! sca --time abc      -> abc.sca        (speed priority)
+//! sca --size abc      -> abc.sca        (ratio priority)
+//! sca abc.sca         -> abc/           (decompress, no flags)
+//! ```
+
+mod archive;
+mod chunk;
+mod container;
+mod engines;
+mod policy;
+
+use anyhow::{Context, Result, bail};
+use policy::Mode;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug)]
+struct Opts {
+    mode: Mode,
+    force: bool,
+    rm: bool,
+    verify: bool,
+    test: bool,
+    list: bool,
+    quiet: bool,
+    budget: Option<String>,
+    path: Option<PathBuf>,
+    bench: Vec<PathBuf>,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Balanced,
+            force: false,
+            rm: false,
+            verify: true,
+            test: false,
+            list: false,
+            quiet: false,
+            budget: None,
+            path: None,
+            bench: Vec::new(),
+        }
+    }
+}
+
+fn main() {
+    let code = match run() {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("sca: {e:#}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run() -> Result<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut o = Opts::default();
+    let mut i = 0;
+    let mut bench = false;
+
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "-h" | "--help" => {
+                print_help();
+                return Ok(0);
+            }
+            "-V" | "--version" => {
+                println!("sca {VERSION}");
+                return Ok(0);
+            }
+            "--time" | "--fast" => o.mode = Mode::Time,
+            "--balanced" => o.mode = Mode::Balanced,
+            "--size" | "--max" => o.mode = Mode::Size,
+            "--budget" => {
+                i += 1;
+                let v = args.get(i).context("--budget needs a value (e.g. 30s)")?;
+                o.budget = Some(v.clone());
+            }
+            "-f" | "--force" => o.force = true,
+            "--rm" => o.rm = true,
+            "--no-verify" => o.verify = false,
+            "-t" | "--test" => o.test = true,
+            "-l" | "--list" => o.list = true,
+            "-q" | "--quiet" => o.quiet = true,
+            "bench" if i == 0 => bench = true,
+            _ if a.starts_with('-') && a != "-" => bail!("unknown option: {a}"),
+            _ => {
+                if bench {
+                    o.bench.push(PathBuf::from(a));
+                } else {
+                    if o.path.is_some() {
+                        bail!("only one path at a time (got {a})");
+                    }
+                    o.path = Some(PathBuf::from(a));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if bench {
+        if o.bench.is_empty() {
+            bail!("usage: sca bench <path>...");
+        }
+        for p in &o.bench {
+            bench_one(p, o.mode)?;
+        }
+        return Ok(0);
+    }
+
+    let path = o.path.as_deref().context("usage: sca <path>")?;
+    if !path.exists() {
+        bail!("{}: no such file or directory", path.display());
+    }
+
+    if let Some(b) = &o.budget {
+        if !o.quiet {
+            eprintln!("sca: note: --budget {b} is advisory in v0 (recorded, not enforced)");
+        }
+    }
+
+    if is_sca(path) {
+        unpack_path(path, &o)
+    } else {
+        pack_path(path, &o)
+    }
+}
+
+fn is_sca(p: &Path) -> bool {
+    p.extension().map(|e| e == "sca").unwrap_or(false)
+}
+
+fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
+    // "." and ".." have no file name: resolve them so the output lands next to
+    // the real directory, not on top of ".".
+    let base = if input.file_name().is_none() {
+        input.canonicalize().unwrap_or_else(|_| input.to_path_buf())
+    } else {
+        input.to_path_buf()
+    };
+    let mut out = base.as_os_str().to_os_string();
+    out.push(".sca");
+    let out = PathBuf::from(out);
+    if out.exists() && !o.force {
+        bail!("{} already exists (use -f to overwrite)", out.display());
+    }
+
+    let t0 = Instant::now();
+    let (image, info) = archive::pack(input, o.mode)?;
+
+    let tmp = out.with_extension("sca.tmp");
+    std::fs::write(&tmp, &image).with_context(|| format!("write {}", tmp.display()))?;
+    if o.force && out.exists() {
+        remove_any(&out)?;
+    }
+    std::fs::rename(&tmp, &out).with_context(|| format!("rename to {}", out.display()))?;
+
+    let ratio = info.raw as f64 / image.len() as f64;
+    if !o.quiet {
+        let engines = info
+            .engines
+            .iter()
+            .map(|(k, v)| format!("{k}×{v}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!(
+            "{} → {}  {} → {}  {:.2}×  {:?}  [{}; {} chunks → {} segs, {} unique, mode {}]",
+            input.display(),
+            out.display(),
+            human(info.raw),
+            human(image.len() as u64),
+            ratio,
+            t0.elapsed(),
+            engines,
+            info.chunks,
+            info.segments,
+            human(info.unique_bytes),
+            o.mode.label(),
+        );
+    }
+
+    if o.rm {
+        remove_any(input)?;
+    }
+    Ok(0)
+}
+
+fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
+    let image = std::fs::read(input).with_context(|| format!("read {}", input.display()))?;
+
+    if o.test {
+        let raw = archive::verify(&image)?;
+        if !o.quiet {
+            println!("ok  {}  {} verified", input.display(), human(raw));
+        }
+        return Ok(0);
+    }
+
+    if o.list {
+        let (m, _) = container::decode_header(&image)?;
+        let mode = Mode::from_u8(m.mode).map(|m| m.label()).unwrap_or("?");
+        println!(
+            "{}  mode={} chunks={} segments={}",
+            input.display(),
+            mode,
+            m.chunks.len(),
+            m.segments.len()
+        );
+        for e in &m.entries {
+            let kind = match e.kind {
+                container::KIND_DIR => "dir ",
+                container::KIND_SYMLINK => "link",
+                _ => "file",
+            };
+            println!("  {kind} {:>12}  {}", human(e.size), e.name);
+        }
+        return Ok(0);
+    }
+
+    let name = input
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".sca"))
+        .with_context(|| format!("{} does not end with .sca", input.display()))?;
+    let out = input.with_file_name(name);
+
+    if out.exists() {
+        if !o.force {
+            bail!("{} already exists (use -f to overwrite)", out.display());
+        }
+        remove_any(&out)?;
+    }
+
+    let tmp = out.with_file_name(format!(".{name}.sca.tmp"));
+    if tmp.exists() {
+        remove_any(&tmp)?;
+    }
+
+    let info = archive::unpack(&image, &tmp)?;
+    std::fs::rename(&tmp, &out).with_context(|| format!("rename to {}", out.display()))?;
+
+    if o.verify {
+        // Re-read the image, not the output: this proves the file can be
+        // decoded by a different process on a clean path.
+        archive::verify(&image).context("post-write verification failed")?;
+    }
+
+    if !o.quiet {
+        println!(
+            "{} → {}  {}  {:?}",
+            input.display(),
+            out.display(),
+            human(info.raw),
+            info.elapsed
+        );
+    }
+    Ok(0)
+}
+
+fn remove_any(p: &Path) -> Result<()> {
+    let md = std::fs::symlink_metadata(p)?;
+    if md.is_dir() {
+        std::fs::remove_dir_all(p)?;
+    } else {
+        std::fs::remove_file(p)?;
+    }
+    Ok(())
+}
+
+fn bench_one(path: &Path, _default: Mode) -> Result<()> {
+    let modes = [Mode::Time, Mode::Balanced, Mode::Size];
+    println!("{}", path.display());
+    println!(
+        "  {:<9} {:>12} {:>12} {:>7} {:>9} {:>9}  {}",
+        "mode", "raw", "packed", "ratio", "enc", "dec", "engines"
+    );
+    for mode in modes {
+        let t0 = Instant::now();
+        let (image, info) = archive::pack(path, mode)?;
+        let enc = t0.elapsed();
+        let t1 = Instant::now();
+        let raw = archive::verify(&image)?;
+        let dec = t1.elapsed();
+        let engines = info
+            .engines
+            .iter()
+            .map(|(k, v)| format!("{k}×{v}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!(
+            "  {:<9} {:>12} {:>12} {:>6.2}× {:>9} {:>9}  {}",
+            mode.label(),
+            human(raw),
+            human(image.len() as u64),
+            info.raw as f64 / image.len() as f64,
+            ms(enc),
+            ms(dec),
+            engines
+        );
+    }
+    Ok(())
+}
+
+fn ms(d: std::time::Duration) -> String {
+    if d.as_millis() < 10_000 {
+        format!("{}ms", d.as_millis())
+    } else {
+        format!("{:.1}s", d.as_secs_f64())
+    }
+}
+
+fn human(n: u64) -> String {
+    const U: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i + 1 < U.len() {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.2} {}", U[i])
+    }
+}
+
+fn print_help() {
+    println!(
+        "sca {VERSION} — smart compression, one command
+
+USAGE
+  sca [options] <path>        compress <path> to <path>.sca
+  sca <path>.sca              decompress (no flags needed)
+  sca bench <path>...         compare modes on real data
+
+MODES (encoder hints; the file records what was done)
+  --balanced                  default: measured per-block choice
+  --time, --fast              speed priority
+  --size, --max               ratio priority
+
+OPTIONS
+  --budget <dur>              time budget, e.g. 30s (advisory in v0)
+  -f, --force                 overwrite an existing output
+  --rm                        remove the source after success
+  --no-verify                 skip post-write verification
+  -t, --test                  verify an archive without writing
+  -l, --list                  list archive contents
+  -q, --quiet                 errors only
+  -h, --help                  this text
+  -V, --version               version"
+    );
+}

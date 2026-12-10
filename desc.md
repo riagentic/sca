@@ -1,0 +1,2 @@
+## sca
+Super Compression Algorithm

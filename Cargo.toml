@@ -1,0 +1,22 @@
+[package]
+name = "sca"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "Smart compression: one command, best result"
+repository = "https://github.com/riagentic/sca"
+
+[dependencies]
+anyhow = "1"
+rayon = "1"
+blake3 = "1"
+zstd = "0.14"
+brotli = "9"
+lz4_flex = "0.14"
+xz2 = { version = "0.1", features = ["static"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

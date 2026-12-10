@@ -1,0 +1,135 @@
+//! Engine registry. Every codec is identified by a stable byte written into the
+//! container, so a file made today decodes with any future `sca`.
+
+use anyhow::{Context, Result};
+use std::io::{Read, Write};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Engine {
+    Store = 0,
+    Lz4 = 1,
+    Zstd = 2,
+    Xz = 3,
+    Brotli = 4,
+}
+
+impl Engine {
+    pub fn from_id(id: u8) -> Option<Self> {
+        Some(match id {
+            0 => Engine::Store,
+            1 => Engine::Lz4,
+            2 => Engine::Zstd,
+            3 => Engine::Xz,
+            4 => Engine::Brotli,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::Store => "store",
+            Engine::Lz4 => "lz4",
+            Engine::Zstd => "zstd",
+            Engine::Xz => "xz",
+            Engine::Brotli => "brotli",
+        }
+    }
+
+    pub fn compress(self, src: &[u8], level: i32) -> Result<Vec<u8>> {
+        Ok(match self {
+            Engine::Store => src.to_vec(),
+            Engine::Lz4 => lz4_flex::compress_prepend_size(src),
+            Engine::Zstd => {
+                zstd::bulk::compress(src, level).with_context(|| format!("zstd level {level}"))?
+            }
+            Engine::Xz => {
+                let mut enc = xz2::write::XzEncoder::new(Vec::new(), level as u32);
+                enc.write_all(src)?;
+                enc.finish()?
+            }
+            Engine::Brotli => {
+                let mut enc = brotli::CompressorWriter::new(Vec::new(), 1 << 16, level as u32, 24);
+                enc.write_all(src)?;
+                enc.into_inner()
+            }
+        })
+    }
+
+    pub fn decompress(self, src: &[u8], orig_len: usize) -> Result<Vec<u8>> {
+        Ok(match self {
+            Engine::Store => src.to_vec(),
+            Engine::Lz4 => lz4_flex::decompress_size_prepended(src)
+                .context("lz4: corrupt or truncated block")?,
+            Engine::Zstd => {
+                zstd::bulk::decompress(src, orig_len).context("zstd: corrupt or truncated block")?
+            }
+            Engine::Xz => {
+                let mut dec = xz2::read::XzDecoder::new(src);
+                let mut out = Vec::with_capacity(orig_len);
+                dec.read_to_end(&mut out)
+                    .context("xz: corrupt or truncated block")?;
+                out
+            }
+            Engine::Brotli => {
+                let mut dec = brotli::Decompressor::new(src, 1 << 16);
+                let mut out = Vec::with_capacity(orig_len);
+                dec.read_to_end(&mut out)
+                    .context("brotli: corrupt or truncated block")?;
+                out
+            }
+        })
+    }
+}
+
+/// A candidate is an engine plus the level it should run at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub engine: Engine,
+    pub level: i32,
+}
+
+/// Full candidate sets per mode. `--time` fixes one engine and never probes.
+pub fn candidates(mode: crate::policy::Mode) -> &'static [Candidate] {
+    use crate::policy::Mode;
+    const TIME: &[Candidate] = &[Candidate {
+        engine: Engine::Zstd,
+        level: 1,
+    }];
+    const BALANCED: &[Candidate] = &[
+        Candidate {
+            engine: Engine::Zstd,
+            level: 19,
+        },
+        Candidate {
+            engine: Engine::Xz,
+            level: 6,
+        },
+        Candidate {
+            engine: Engine::Brotli,
+            level: 6,
+        },
+        Candidate {
+            engine: Engine::Lz4,
+            level: 1,
+        },
+    ];
+    const SIZE: &[Candidate] = &[
+        Candidate {
+            engine: Engine::Xz,
+            level: 9,
+        },
+        Candidate {
+            engine: Engine::Brotli,
+            level: 11,
+        },
+        Candidate {
+            engine: Engine::Zstd,
+            level: 19,
+        },
+    ];
+    match mode {
+        Mode::Time => TIME,
+        Mode::Balanced => BALANCED,
+        Mode::Size => SIZE,
+    }
+}
