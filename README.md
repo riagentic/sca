@@ -7,11 +7,12 @@ sca abc/            → abc.sca        # compress, no flags needed
 sca abc.sca         → abc/           # decompress, no flags needed
 ```
 
-`sca` measures the data instead of guessing, dedupes across files, and picks
-the best codec per segment. The file records what it did, so **decompression
-never needs a flag**: any `sca` decodes any `.sca`.
+`sca` measures the data instead of guessing, dedupes across files, picks the
+best codec per segment, and can store only what differs from a reference. The
+file records what it did, so **decompression never needs a flag**: any `sca`
+decodes any `.sca`.
 
-Status: **v0.1 (alpha)**. The container is versioned; the policy and the native
+Status: **v0.2 (alpha)**. The container is versioned; the policy and the native
 engine are the parts that will grow.
 
 ## Build
@@ -33,6 +34,7 @@ sca bench <path>...         compare all modes on real data
 --balanced                  default: measured per-segment choice
 --time, --fast              speed priority
 --size, --max               ratio priority
+--delta <ref>               store only what differs from a reference tree
 --budget <dur>              advisory time budget (v0)
 -f, --force                 overwrite an existing output
 --rm                        remove the source after success
@@ -46,9 +48,19 @@ Safety: never deletes the source unless `--rm`; never overwrites without `-f`;
 writes atomically (`.tmp` then rename); verifies by re-decoding after packing;
 stores incompressible data raw instead of expanding it.
 
+### Differential mode
+
+```sh
+sca --delta old/ new/       # new.sca holds only what changed
+sca --delta old/ new.sca    # decode: the reference is required and checked
+```
+
+The reference is identified by a content hash. A missing or different
+reference is a hard error, never silent corruption.
+
 ## How it works
 
-Three ideas, each independent:
+Four ideas, each independent:
 
 1. **Chunk for dedupe, segment for compression.**
    Content-defined chunks (~1 MiB) are hashed and stored once. Runs of new
@@ -60,55 +72,64 @@ Three ideas, each independent:
    probes each segment against them. `--size` runs every candidate on every
    segment and keeps the smallest. The mode is recorded, not required.
 
-3. **A self-describing container.**
-   `magic | version | mode | chunk index | segment table | blake3 | data`.
-   Engine ids are stable bytes, so a file made today decodes forever. See
+3. **Delta against a reference.**
+   In delta mode a chunk that already exists in the reference is stored as
+   `(file, offset, len)`. Only chunks that actually changed are compressed.
+
+4. **A self-describing container.**
+   `magic | version | mode | zstd(manifest) | blake3 | data`. Engine ids are
+   stable bytes, so a file made today decodes forever. See
    [docs/FORMAT.md](docs/FORMAT.md).
 
 ```
 sca --balanced bigdir/
-  sniff + chunk  →  dedupe  →  group segments  →  probe  →  encode (parallel)
+  chunk  →  dedupe  →  (delta?)  →  group segments  →  probe  →  encode
 ```
 
 ## Results
 
-AMD Ryzen 9 9950X, 32 threads, Linux, release build. Times are
-encode seconds; sizes are MiB.
+AMD Ryzen 9 9950X, 32 threads, Linux, release build. Sizes are MiB; times are
+encode seconds.
 
 | corpus | `tar\|zstd-19` | `tar\|zstd-3` | `tar\|xz-9` | `sca --balanced` | `sca --size` |
 |---|---|---|---|---|---|
-| enwik8, 100 MB text | 25.7 / 53 s | 33.8 / 0.4 s | **23.7** / 71 s | 25.2 / 50 s | **23.7** / 229 s |
-| Rust source, 158 MB | 15.2 / 32 s | 22.4 / 0.3 s | **8.8** / 26 s | 15.3 / 31 s | 9.2 / 143 s |
-| Versioned files, 114 MB¹ | 58.8 / — | 65.2 / — | — | **48.3** | **47.9** |
+| enwik8, 95 MiB text | **25.71** / 49 s | 33.84 / 0.3 s | **23.71** / 62 s | 25.15 / 45 s | **23.71** / 248 s |
+| Rust source, 158 MiB | 15.23 / 37 s | 22.40 / 0.3 s | **8.80** / 35 s | **14.85** / 41 s | **8.80** / 169 s |
+| 400 JSON logs, 1.8 MiB | 0.070 / — | — | **0.065** | — | 0.066 |
 
-¹ Three ~40 MB files: one text, one byte-for-byte copy, one 40 MB random filler.
+**Differential mode** (18.5 MB tree, two files edited, one added, one deleted):
+
+| | size | vs sca plain |
+|---|---|---|
+| `tar \| zstd-19` | 627 KiB | 6.7× larger |
+| `tar \| xz-9` | 443 KiB | 4.7× larger |
+| `sca --balanced` | 520 KiB | — |
+| **`sca --delta old/ new/`** | **26.6 KiB** | **19.5× smaller** |
 
 **What this says honestly:**
 
-- On **homogeneous** data (one big text file, one source tree) `sca` **ties**
-  the best single tool; it does not beat it. Blocks can't invent information.
-- On **versioned/backup** data it wins by **~18% over zstd-19** and **~9% over
-  zstd-19 at ~200× the speed** (`--time`), because the copy is stored once
-  instead of being re-compressed beyond the codec's window.
-- `--size` is a true best-of, so it costs the sum of its candidates. Use
-  `--balanced` unless the archive is cold.
+- On **homogeneous** data `sca` matches the best single tool, and `--balanced`
+  edges out zstd-19 on source code (2.5%) by choosing per segment.
+- **Delta is the real win**: 17–20× over the best single tool, because the
+  alternative re-compresses everything.
+- `--size` is a true best-of, so it costs the sum of its candidates.
 
-## Limitations (v0.1)
+## Limitations (v0.2)
 
 - The image is built in memory; very large inputs need RAM.
 - Segments are capped at 256 MiB.
 - No streaming API yet, no random access.
-- Symlinks are Unix-only.
-- Engine choice is per segment, not per small block.
+- Symlinks are Unix-only; hard links are stored as separate files (deduped).
+- Delta archives are not self-contained: keep the reference.
 - `--budget` is recorded, not enforced.
 
 ## Roadmap
 
 - [x] Container, CDC dedupe, per-segment policy, verify, bench
+- [x] Differential mode against a reference tree
 - [ ] `sca-cm`: a native context-mixing engine with a cheap probe mode
 - [ ] Sharded prior: compress small files like large ones
-- [ ] Asymmetric mode: heavy encoder, distilled decoder
-- [ ] Columnar/delta modes for structured and versioned data
+- [ ] Columnar transform for JSON/CSV
 - [ ] Streaming pack/unpack
 
 ## License

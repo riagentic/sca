@@ -1,7 +1,7 @@
 //! The policy: measure, don't guess.
 //!
-//! `calibrate` probes a handful of real chunks with every candidate and keeps
-//! the best `n`. `pick` then probes each chunk against that shortlist and
+//! `calibrate` probes a handful of real segments with every candidate and keeps
+//! the best `n`. `pick` then probes each segment against that shortlist and
 //! returns the winner. Everything is deterministic: same bytes in, same bytes
 //! out, on every platform.
 
@@ -32,7 +32,7 @@ impl Mode {
         }
     }
 
-    /// How many engines a chunk is probed against.
+    /// How many engines a segment is probed against.
     fn shortlist_len(self) -> usize {
         match self {
             Mode::Time => 1,
@@ -42,11 +42,11 @@ impl Mode {
     }
 }
 
-/// Probe budget per chunk: 64 KiB spread over four slices.
+/// Probe budget per segment: 512 KiB spread over eight slices.
 const SAMPLE_BYTES: usize = 512 * 1024;
 const SLICES: usize = 8;
 
-/// A deterministic, representative slice of a chunk: four windows spread evenly.
+/// A deterministic, representative slice of a segment: eight windows spread evenly.
 pub fn sample(chunk: &[u8]) -> Vec<u8> {
     if chunk.len() <= SAMPLE_BYTES {
         return chunk.to_vec();
@@ -65,20 +65,25 @@ pub fn sample(chunk: &[u8]) -> Vec<u8> {
 pub struct Chooser {
     mode: Mode,
     shortlist: Vec<Candidate>,
+    dict: Option<Vec<u8>>,
 }
 
 impl Chooser {
-    pub fn new(mode: Mode) -> Self {
-        let mut shortlist = candidates(mode).to_vec();
+    pub fn new(mode: Mode, dict: Option<Vec<u8>>) -> Self {
+        let mut shortlist = candidates(mode, dict.is_some());
         if mode == Mode::Time {
             shortlist.truncate(1);
         }
-        Self { mode, shortlist }
+        Self {
+            mode,
+            shortlist,
+            dict,
+        }
     }
 
-    /// Rank the full candidate set on a few real chunks and keep the best ones.
+    /// Rank the full candidate set on a few real segments and keep the best ones.
     pub fn calibrate(&mut self, samples: &[Vec<u8>]) {
-        let all = candidates(self.mode);
+        let all = candidates(self.mode, self.dict.is_some());
         if all.len() <= 1 || samples.is_empty() {
             return;
         }
@@ -89,7 +94,7 @@ impl Chooser {
                 continue;
             }
             for (i, c) in all.iter().enumerate() {
-                if let Ok(out) = c.engine.compress(s, c.level) {
+                if let Ok(out) = c.engine.compress(s, c.level, self.dict.as_deref()) {
                     score[i] += out.len() as f64;
                 } else {
                     score[i] += s.len() as f64;
@@ -106,7 +111,7 @@ impl Chooser {
         self.shortlist = order[..keep].iter().map(|&i| all[i]).collect();
     }
 
-    /// Pick the engine for one chunk. Never returns a loser to `Store`.
+    /// Pick the engine for one segment.
     pub fn pick(&self, chunk: &[u8]) -> Candidate {
         if self.shortlist.len() <= 1 || chunk.is_empty() {
             return self.shortlist[0];
@@ -117,7 +122,7 @@ impl Chooser {
         for c in &self.shortlist {
             let len = c
                 .engine
-                .compress(&s, c.level)
+                .compress(&s, c.level, self.dict.as_deref())
                 .map(|v| v.len())
                 .unwrap_or(usize::MAX);
             if len < best_len {
@@ -128,13 +133,13 @@ impl Chooser {
         best
     }
 
-    /// Compress one chunk, falling back to `Store` when compression loses.
+    /// Compress one segment, falling back to `Store` when compression loses.
     /// In `Size` mode every candidate runs and the smallest output wins.
     pub fn compress(&self, chunk: &[u8]) -> (Engine, Vec<u8>) {
         if self.mode == Mode::Size {
             let mut best: Option<(Engine, Vec<u8>)> = None;
-            for c in candidates(self.mode) {
-                if let Ok(out) = c.engine.compress(chunk, c.level) {
+            for c in candidates(self.mode, self.dict.is_some()) {
+                if let Ok(out) = c.engine.compress(chunk, c.level, self.dict.as_deref()) {
                     if best.as_ref().map_or(true, |(_, b)| out.len() < b.len()) {
                         best = Some((c.engine, out));
                     }
@@ -148,7 +153,7 @@ impl Chooser {
             return (Engine::Store, chunk.to_vec());
         }
         let c = self.pick(chunk);
-        match c.engine.compress(chunk, c.level) {
+        match c.engine.compress(chunk, c.level, self.dict.as_deref()) {
             Ok(out) if out.len() < chunk.len() => (c.engine, out),
             _ => (Engine::Store, chunk.to_vec()),
         }
@@ -161,7 +166,7 @@ mod tests {
 
     #[test]
     fn sample_is_bounded_and_deterministic() {
-        let data = vec![42u8; 1_000_000];
+        let data = vec![42u8; 2_000_000];
         let s = sample(&data);
         assert_eq!(s.len(), SAMPLE_BYTES);
         assert_eq!(s, sample(&data));
@@ -175,7 +180,7 @@ mod tests {
 
     #[test]
     fn repetitive_data_picks_a_compressor() {
-        let mut ch = Chooser::new(Mode::Balanced);
+        let mut ch = Chooser::new(Mode::Balanced, None);
         let data = "the quick brown fox jumps over the lazy dog\n".repeat(20_000);
         let bytes = data.as_bytes();
         ch.calibrate(&[sample(bytes)]);
@@ -186,7 +191,7 @@ mod tests {
 
     #[test]
     fn random_data_falls_back_to_store() {
-        let ch = Chooser::new(Mode::Size);
+        let ch = Chooser::new(Mode::Size, None);
         let mut x: u64 = 0x1234_5678_9abc_def0;
         let data: Vec<u8> = (0..64 * 1024)
             .map(|_| {

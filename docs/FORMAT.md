@@ -1,4 +1,4 @@
-# The `.sca` container
+# The `.sca` container (version 2)
 
 Little-endian throughout. One version byte; decoders refuse versions they do
 not know rather than guessing.
@@ -6,41 +6,54 @@ not know rather than guessing.
 ```
 offset  field
 0       magic    "SCA1"                 4 bytes
-4       version  u8 = 1
+4       version  u8 = 2
 5       mode     u8  0=time 1=balanced 2=size   (a record, not an input)
-6       flags    u8  bit0: root is a directory
+6       flags    u8  bit0 root is dir, bit1 has base, bit2 has dict
 7       -        u8  reserved, zero
 8       avg_chunk u32
 12      data_len  u64   bytes of segment data that follow the header
-20      n_entries u32
-24      n_chunks  u32
-28      n_segments u32
-32      entries...
-        chunks...
-        segments...
+20      mcomp     u32   compressed manifest length
+24      mraw      u32   raw manifest length
+28      manifest  zstd frame (or raw when mraw == mcomp)
         hash      blake3 of every byte above, 32 bytes
         data      segment blobs, back to back
+```
+
+## Manifest
+
+```
+base_name   u32 len + utf-8 (empty when there is no base)
+base_hash   [32] blake3 of the reference   (only when flags bit1)
+dict_len    u32, then dict_len bytes       (0 when there is none)
+n_entries   u32, then entries
+n_chunks    u32, then chunks
+n_segments  u32, then segments
 ```
 
 ## Entry
 
 ```
-name      u32 len + utf-8 bytes      path relative to the archive root
+name      u32 len + utf-8          path relative to the archive root
 kind      u8   0=file 1=dir 2=symlink
 perm      u32  unix mode bits (0 elsewhere)
 mtime     i64  seconds since the epoch
 size      u64  bytes of the entry's content
-hash      [32] blake3 of the content (files and symlinks)
+hash      [8]  blake3 prefix of the content (files and symlinks)
 n_chunks  u32
-chunks    u32 * n_chunks             indexes into the chunk table, in file order
+chunks    u32 * n_chunks           indexes into the chunk table, in file order
 ```
+
+The per-entry hash is truncated to 8 bytes: it is an integrity check, not a
+security boundary, and 32 bytes per file dominated the manifest for trees with
+thousands of small files.
 
 ## Chunk (dedupe unit)
 
 ```
 orig_len  u32
-segment   u32   index into the segment table
-in_seg    u32   byte offset inside the decompressed segment
+kind      u8   0 = inside a segment, 1 = inside the reference
+kind 0:   segment u32, in_seg u32
+kind 1:   base_file u32, base_off u64
 ```
 
 A chunk is content-defined (~256 KiB..4 MiB, average ~1 MiB) and appears once
@@ -51,19 +64,33 @@ in the table no matter how many files reference it.
 ```
 orig_len  u32
 comp_len  u32
-engine    u8   0=store 1=lz4 2=zstd 3=xz 4=brotli
+engine    u8   0=store 1=lz4 2=zstd 3=xz 4=brotli 5=zstd+dict
 offset    u64  byte offset into the data region
 ```
 
 A segment covers a run of chunks; `orig_len` is their sum. Decoding a chunk
 means decoding its segment (cached) and slicing `in_seg..in_seg+orig_len`.
 
+## The reference (delta mode)
+
+The reference is a file or a tree. Its identity is a blake3 over, for each
+regular file in sorted path order:
+
+```
+path bytes | NUL | u64 little-endian size | content
+```
+
+Chunk boundaries in the reference are found with the same content-defined
+chunker, so the same bytes always yield the same chunk hash. The decoder must
+be given the reference; it re-computes the identity and refuses a mismatch.
+
 ## Invariants a decoder enforces
 
 - magic and version match
 - header blake3 matches
+- the manifest decompresses to exactly `mraw` bytes
 - every segment fits inside the data region
-- every chunk fits inside its segment
+- every chunk fits inside its segment, or its base is present
 - every entry's chunk ids exist
 - every file's content hash matches after decoding
 

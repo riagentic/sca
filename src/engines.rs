@@ -11,6 +11,8 @@ pub enum Engine {
     Zstd = 2,
     Xz = 3,
     Brotli = 4,
+    /// zstd with the archive's shared dictionary (solid mode).
+    ZstdDict = 5,
 }
 
 impl Engine {
@@ -21,6 +23,7 @@ impl Engine {
             2 => Engine::Zstd,
             3 => Engine::Xz,
             4 => Engine::Brotli,
+            5 => Engine::ZstdDict,
             _ => return None,
         })
     }
@@ -32,15 +35,22 @@ impl Engine {
             Engine::Zstd => "zstd",
             Engine::Xz => "xz",
             Engine::Brotli => "brotli",
+            Engine::ZstdDict => "zstd+dict",
         }
     }
 
-    pub fn compress(self, src: &[u8], level: i32) -> Result<Vec<u8>> {
+    pub fn compress(self, src: &[u8], level: i32, dict: Option<&[u8]>) -> Result<Vec<u8>> {
         Ok(match self {
             Engine::Store => src.to_vec(),
             Engine::Lz4 => lz4_flex::compress_prepend_size(src),
             Engine::Zstd => {
                 zstd::bulk::compress(src, level).with_context(|| format!("zstd level {level}"))?
+            }
+            Engine::ZstdDict => {
+                let d = dict.context("zstd+dict needs a dictionary")?;
+                let mut c = zstd::bulk::Compressor::with_dictionary(level, d)
+                    .context("zstd: dictionary")?;
+                c.compress(src).context("zstd: compress with dictionary")?
             }
             Engine::Xz => {
                 let mut enc = xz2::write::XzEncoder::new(Vec::new(), level as u32);
@@ -55,13 +65,20 @@ impl Engine {
         })
     }
 
-    pub fn decompress(self, src: &[u8], orig_len: usize) -> Result<Vec<u8>> {
+    pub fn decompress(self, src: &[u8], orig_len: usize, dict: Option<&[u8]>) -> Result<Vec<u8>> {
         Ok(match self {
             Engine::Store => src.to_vec(),
             Engine::Lz4 => lz4_flex::decompress_size_prepended(src)
                 .context("lz4: corrupt or truncated block")?,
             Engine::Zstd => {
                 zstd::bulk::decompress(src, orig_len).context("zstd: corrupt or truncated block")?
+            }
+            Engine::ZstdDict => {
+                let d = dict.context("zstd+dict needs a dictionary")?;
+                let mut dec =
+                    zstd::bulk::Decompressor::with_dictionary(d).context("zstd: dictionary")?;
+                dec.decompress(src, orig_len)
+                    .context("zstd: corrupt or truncated block")?
             }
             Engine::Xz => {
                 let mut dec = xz2::read::XzDecoder::new(src);
@@ -89,47 +106,54 @@ pub struct Candidate {
 }
 
 /// Full candidate sets per mode. `--time` fixes one engine and never probes.
-pub fn candidates(mode: crate::policy::Mode) -> &'static [Candidate] {
+pub fn candidates(mode: crate::policy::Mode, has_dict: bool) -> Vec<Candidate> {
     use crate::policy::Mode;
-    const TIME: &[Candidate] = &[Candidate {
-        engine: Engine::Zstd,
-        level: 1,
-    }];
-    const BALANCED: &[Candidate] = &[
-        Candidate {
+    let mut v = match mode {
+        Mode::Time => vec![Candidate {
             engine: Engine::Zstd,
-            level: 19,
-        },
-        Candidate {
-            engine: Engine::Xz,
-            level: 6,
-        },
-        Candidate {
-            engine: Engine::Brotli,
-            level: 6,
-        },
-        Candidate {
-            engine: Engine::Lz4,
             level: 1,
-        },
-    ];
-    const SIZE: &[Candidate] = &[
-        Candidate {
-            engine: Engine::Xz,
-            level: 9,
-        },
-        Candidate {
-            engine: Engine::Brotli,
-            level: 11,
-        },
-        Candidate {
-            engine: Engine::Zstd,
-            level: 19,
-        },
-    ];
-    match mode {
-        Mode::Time => TIME,
-        Mode::Balanced => BALANCED,
-        Mode::Size => SIZE,
+        }],
+        Mode::Balanced => vec![
+            Candidate {
+                engine: Engine::Zstd,
+                level: 19,
+            },
+            Candidate {
+                engine: Engine::Xz,
+                level: 6,
+            },
+            Candidate {
+                engine: Engine::Brotli,
+                level: 6,
+            },
+            Candidate {
+                engine: Engine::Lz4,
+                level: 1,
+            },
+        ],
+        Mode::Size => vec![
+            Candidate {
+                engine: Engine::Xz,
+                level: 9,
+            },
+            Candidate {
+                engine: Engine::Brotli,
+                level: 11,
+            },
+            Candidate {
+                engine: Engine::Zstd,
+                level: 19,
+            },
+        ],
+    };
+    if has_dict {
+        v.insert(
+            0,
+            Candidate {
+                engine: Engine::ZstdDict,
+                level: if mode == Mode::Size { 19 } else { 9 },
+            },
+        );
     }
+    v
 }

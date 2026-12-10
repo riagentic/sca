@@ -30,6 +30,7 @@ struct Opts {
     list: bool,
     quiet: bool,
     budget: Option<String>,
+    delta: Option<PathBuf>,
     path: Option<PathBuf>,
     bench: Vec<PathBuf>,
 }
@@ -45,6 +46,7 @@ impl Default for Opts {
             list: false,
             quiet: false,
             budget: None,
+            delta: None,
             path: None,
             bench: Vec::new(),
         }
@@ -55,7 +57,7 @@ fn main() {
     let code = match run() {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("sca: {e:#}");
+            eprintln!("{e:#}");
             1
         }
     };
@@ -82,6 +84,13 @@ fn run() -> Result<i32> {
             "--time" | "--fast" => o.mode = Mode::Time,
             "--balanced" => o.mode = Mode::Balanced,
             "--size" | "--max" => o.mode = Mode::Size,
+            "--delta" | "--ref" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .context("--delta needs a reference path (file or directory)")?;
+                o.delta = Some(PathBuf::from(v));
+            }
             "--budget" => {
                 i += 1;
                 let v = args.get(i).context("--budget needs a value (e.g. 30s)")?;
@@ -126,7 +135,7 @@ fn run() -> Result<i32> {
 
     if let Some(b) = &o.budget {
         if !o.quiet {
-            eprintln!("sca: note: --budget {b} is advisory in v0 (recorded, not enforced)");
+            eprintln!("note: --budget {b} is advisory in v0 (recorded, not enforced)");
         }
     }
 
@@ -157,7 +166,13 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
     }
 
     let t0 = Instant::now();
-    let (image, info) = archive::pack(input, o.mode)?;
+    let (image, info) = archive::pack(
+        input,
+        &archive::Options {
+            mode: o.mode,
+            base: o.delta.clone(),
+        },
+    )?;
 
     let tmp = out.with_extension("sca.tmp");
     std::fs::write(&tmp, &image).with_context(|| format!("write {}", tmp.display()))?;
@@ -174,8 +189,15 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
             .map(|(k, v)| format!("{k}×{v}"))
             .collect::<Vec<_>>()
             .join(" ");
+        let mut extra = String::new();
+        if info.from_base > 0 {
+            extra.push_str(&format!(", {} from ref", info.from_base));
+        }
+        if info.dict > 0 {
+            extra.push_str(&format!(", dict {}", human(info.dict as u64)));
+        }
         println!(
-            "{} → {}  {} → {}  {:.2}×  {:?}  [{}; {} chunks → {} segs, {} unique, mode {}]",
+            "{} → {}  {} → {}  {:.2}×  {:?}  [{}; {} chunks → {} segs, {} unique{}; mode {}]",
             input.display(),
             out.display(),
             human(info.raw),
@@ -186,6 +208,7 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
             info.chunks,
             info.segments,
             human(info.unique_bytes),
+            extra,
             o.mode.label(),
         );
     }
@@ -200,7 +223,7 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
     let image = std::fs::read(input).with_context(|| format!("read {}", input.display()))?;
 
     if o.test {
-        let raw = archive::verify(&image)?;
+        let raw = archive::verify(&image, o.delta.as_deref())?;
         if !o.quiet {
             println!("ok  {}  {} verified", input.display(), human(raw));
         }
@@ -247,13 +270,13 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
         remove_any(&tmp)?;
     }
 
-    let info = archive::unpack(&image, &tmp)?;
+    let info = archive::unpack(&image, &tmp, o.delta.as_deref())?;
     std::fs::rename(&tmp, &out).with_context(|| format!("rename to {}", out.display()))?;
 
     if o.verify {
         // Re-read the image, not the output: this proves the file can be
         // decoded by a different process on a clean path.
-        archive::verify(&image).context("post-write verification failed")?;
+        archive::verify(&image, o.delta.as_deref()).context("post-write verification failed")?;
     }
 
     if !o.quiet {
@@ -287,10 +310,10 @@ fn bench_one(path: &Path, _default: Mode) -> Result<()> {
     );
     for mode in modes {
         let t0 = Instant::now();
-        let (image, info) = archive::pack(path, mode)?;
+        let (image, info) = archive::pack(path, &archive::Options { mode, base: None })?;
         let enc = t0.elapsed();
         let t1 = Instant::now();
-        let raw = archive::verify(&image)?;
+        let raw = archive::verify(&image, None)?;
         let dec = t1.elapsed();
         let engines = info
             .engines
@@ -350,6 +373,7 @@ MODES (encoder hints; the file records what was done)
   --size, --max               ratio priority
 
 OPTIONS
+  --delta <ref>               store only what differs from a reference tree
   --budget <dur>              time budget, e.g. 30s (advisory in v0)
   -f, --force                 overwrite an existing output
   --rm                        remove the source after success

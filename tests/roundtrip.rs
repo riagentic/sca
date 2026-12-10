@@ -111,3 +111,95 @@ fn corrupt_archive_is_rejected() {
     let out = sca(&["-q", "-t", arch.to_str().unwrap()]);
     assert!(!out.status.success(), "corruption must be detected");
 }
+
+#[test]
+fn delta_roundtrip_and_tiny_archive() {
+    let t = Temp::new("delta");
+    let base = t.path().join("base");
+    let new = t.path().join("new");
+    fs::create_dir_all(&base).unwrap();
+    fs::create_dir_all(&new).unwrap();
+
+    let a = vec![b'x'; 400_000];
+    let b = vec![b'y'; 400_000];
+    fs::write(base.join("a.txt"), &a).unwrap();
+    fs::write(base.join("b.txt"), &b).unwrap();
+
+    // a is unchanged; b keeps its first 300k and changes the tail.
+    fs::write(new.join("a.txt"), &a).unwrap();
+    let mut b2 = b[..300_000].to_vec();
+    b2.extend_from_slice(&vec![b'z'; 100_000]);
+    fs::write(new.join("b.txt"), &b2).unwrap();
+
+    ok(sca(&[
+        "-q",
+        "--delta",
+        base.to_str().unwrap(),
+        new.to_str().unwrap(),
+    ]));
+    let arch = PathBuf::from(format!("{}.sca", new.display()));
+    let size = fs::metadata(&arch).unwrap().len();
+    assert!(
+        size < 20_000,
+        "a near-identical tree should be tiny, got {size}"
+    );
+
+    ok(sca(&[
+        "-q",
+        "-t",
+        "--delta",
+        base.to_str().unwrap(),
+        arch.to_str().unwrap(),
+    ]));
+
+    let out = t.path().join("out");
+    fs::rename(&new, &out).unwrap();
+    ok(sca(&[
+        "-q",
+        "--delta",
+        base.to_str().unwrap(),
+        arch.to_str().unwrap(),
+    ]));
+    assert_eq!(fs::read(new.join("a.txt")).unwrap(), a);
+    assert_eq!(fs::read(new.join("b.txt")).unwrap(), b2);
+}
+
+#[test]
+fn delta_requires_the_right_reference() {
+    let t = Temp::new("badref");
+    let base = t.path().join("base");
+    let new = t.path().join("new");
+    fs::create_dir_all(&base).unwrap();
+    fs::create_dir_all(&new).unwrap();
+    fs::write(base.join("a"), vec![b'a'; 400_000]).unwrap();
+    fs::write(new.join("a"), vec![b'a'; 400_000]).unwrap();
+
+    ok(sca(&[
+        "-q",
+        "--delta",
+        base.to_str().unwrap(),
+        new.to_str().unwrap(),
+    ]));
+    let arch = PathBuf::from(format!("{}.sca", new.display()));
+
+    let missing = sca(&["-q", "-t", arch.to_str().unwrap()]);
+    assert!(
+        !missing.status.success(),
+        "a delta must not decode without a reference"
+    );
+
+    let other = t.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("a"), vec![b'q'; 400_000]).unwrap();
+    let wrong = sca(&[
+        "-q",
+        "-t",
+        "--delta",
+        other.to_str().unwrap(),
+        arch.to_str().unwrap(),
+    ]);
+    assert!(
+        !wrong.status.success(),
+        "a wrong reference must be rejected"
+    );
+}

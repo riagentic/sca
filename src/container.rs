@@ -1,31 +1,34 @@
 //! The container: a self-describing, versioned, per-chunk recipe.
 //!
 //! ```text
-//! "SCA1" | u8 version | u8 mode | u8 flags | u8 reserved
-//! u32 avg_chunk
-//! u64 data_len
+//! "SCA1" | u8 version=2 | u8 mode | u8 flags | u8 reserved
+//! u32 avg_chunk | u64 data_len
 //! u32 n_entries | u32 n_chunks | u32 n_segments
-//! entries  : name, kind, perm, mtime, size, hash[32], chunk ids
-//! chunks   : orig_len, segment, in_seg
-//! segments : orig_len, comp_len, engine, offset
-//! hash[32] : blake3 of every byte above
-//! data     : compressed segments, back to back, at their offsets
+//! [base]  str name + [32] blake3 of the reference      (flags & 2)
+//! [dict]  u32 len + bytes                              (flags & 4)
+//! entries | chunks | segments
+//! [32] blake3 of everything above
+//! data
 //! ```
 //!
-//! A chunk is a dedupe unit (content-defined). A segment is a compression
-//! unit (a run of new chunks). Splitting those two roles is what lets a file
-//! keep long-range matches while still deduping against other files.
+//! A chunk is a dedupe unit. It lives either inside a segment (compressed
+//! here) or in a reference file (delta mode). A segment is a compression unit.
 
 use anyhow::{Context, Result, bail};
 
 pub const MAGIC: &[u8; 4] = b"SCA1";
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 pub const KIND_FILE: u8 = 0;
 pub const KIND_DIR: u8 = 1;
 pub const KIND_SYMLINK: u8 = 2;
 
 pub const FLAG_ROOT_IS_DIR: u8 = 1;
+pub const FLAG_HAS_BASE: u8 = 2;
+pub const FLAG_HAS_DICT: u8 = 4;
+
+pub const CHUNK_IN_SEGMENT: u8 = 0;
+pub const CHUNK_IN_BASE: u8 = 1;
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -34,16 +37,19 @@ pub struct Entry {
     pub perm: u32,
     pub mtime: i64,
     pub size: u64,
-    pub hash: [u8; 32],
+    pub hash: [u8; 8],
     pub chunks: Vec<u32>,
 }
 
-/// Dedupe unit. Points into a segment.
+/// Dedupe unit. Either a slice of a segment, or a slice of the reference.
 #[derive(Clone, Debug)]
 pub struct Chunk {
     pub orig_len: u32,
+    pub kind: u8,
     pub segment: u32,
     pub in_seg: u32,
+    pub base_file: u32,
+    pub base_off: u64,
 }
 
 /// Compression unit. One engine, one blob.
@@ -61,6 +67,8 @@ pub struct Manifest {
     pub flags: u8,
     pub avg_chunk: u32,
     pub data_len: u64,
+    pub base: Option<(String, [u8; 32])>,
+    pub dict: Option<Vec<u8>>,
     pub entries: Vec<Entry>,
     pub chunks: Vec<Chunk>,
     pub segments: Vec<Segment>,
@@ -103,9 +111,9 @@ impl<'a> R<'a> {
         R { b, p: 0 }
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self.p.checked_add(n).context("sca: length overflow")?;
+        let end = self.p.checked_add(n).context("length overflow")?;
         if end > self.b.len() {
-            bail!("sca: truncated file");
+            bail!("truncated file");
         }
         let s = &self.b[self.p..end];
         self.p = end;
@@ -126,14 +134,81 @@ impl<'a> R<'a> {
     fn str(&mut self) -> Result<String> {
         let n = self.u32()? as usize;
         if n > 1 << 20 {
-            bail!("sca: absurd name length");
+            bail!("absurd name length");
         }
-        String::from_utf8(self.take(n)?.to_vec()).context("sca: name is not utf-8")
+        String::from_utf8(self.take(n)?.to_vec()).context("name is not utf-8")
+    }
+    fn hash(&mut self) -> Result<[u8; 32]> {
+        let mut h = [0u8; 32];
+        h.copy_from_slice(self.take(32)?);
+        Ok(h)
+    }
+    fn hash8(&mut self) -> Result<[u8; 8]> {
+        let mut h = [0u8; 8];
+        h.copy_from_slice(self.take(8)?);
+        Ok(h)
     }
 }
 
 /// Serialise the header (manifest + integrity hash). The data region follows.
+///
+/// The manifest is zstd-compressed: with thousands of small files it can be
+/// larger than the payload otherwise.
 pub fn encode_header(m: &Manifest) -> Vec<u8> {
+    let mut b = W::new();
+    if let Some((name, hash)) = &m.base {
+        b.str(name);
+        b.bytes(hash);
+    } else {
+        b.str("");
+    }
+    if let Some(dict) = &m.dict {
+        b.u32(dict.len() as u32);
+        b.bytes(dict);
+    } else {
+        b.u32(0);
+    }
+    b.u32(m.entries.len() as u32);
+    for e in &m.entries {
+        b.str(&e.name);
+        b.u8(e.kind);
+        b.u32(e.perm);
+        b.i64(e.mtime);
+        b.u64(e.size);
+        b.bytes(&e.hash);
+        b.u32(e.chunks.len() as u32);
+        for &c in &e.chunks {
+            b.u32(c);
+        }
+    }
+    b.u32(m.chunks.len() as u32);
+    for c in &m.chunks {
+        b.u32(c.orig_len);
+        b.u8(c.kind);
+        if c.kind == CHUNK_IN_BASE {
+            b.u32(c.base_file);
+            b.u64(c.base_off);
+        } else {
+            b.u32(c.segment);
+            b.u32(c.in_seg);
+        }
+    }
+    b.u32(m.segments.len() as u32);
+    for s in &m.segments {
+        b.u32(s.orig_len);
+        b.u32(s.comp_len);
+        b.u8(s.engine);
+        b.u64(s.offset);
+    }
+
+    let raw = b.0;
+    let comp = zstd::bulk::compress(&raw, 9).unwrap_or_else(|_| raw.clone());
+    let comp = if comp.len() < raw.len() {
+        comp
+    } else {
+        raw.clone()
+    };
+
     let mut w = W::new();
     w.bytes(MAGIC);
     w.u8(VERSION);
@@ -142,32 +217,9 @@ pub fn encode_header(m: &Manifest) -> Vec<u8> {
     w.u8(0);
     w.u32(m.avg_chunk);
     w.u64(m.data_len);
-    w.u32(m.entries.len() as u32);
-    w.u32(m.chunks.len() as u32);
-    w.u32(m.segments.len() as u32);
-    for e in &m.entries {
-        w.str(&e.name);
-        w.u8(e.kind);
-        w.u32(e.perm);
-        w.i64(e.mtime);
-        w.u64(e.size);
-        w.bytes(&e.hash);
-        w.u32(e.chunks.len() as u32);
-        for &c in &e.chunks {
-            w.u32(c);
-        }
-    }
-    for c in &m.chunks {
-        w.u32(c.orig_len);
-        w.u32(c.segment);
-        w.u32(c.in_seg);
-    }
-    for s in &m.segments {
-        w.u32(s.orig_len);
-        w.u32(s.comp_len);
-        w.u8(s.engine);
-        w.u64(s.offset);
-    }
+    w.u32(comp.len() as u32);
+    w.u32(raw.len() as u32);
+    w.bytes(&comp);
     let hash = *blake3::hash(&w.0).as_bytes();
     w.bytes(&hash);
     w.0
@@ -181,36 +233,75 @@ pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
     }
     let ver = r.u8()?;
     if ver != VERSION {
-        bail!("sca: unsupported version {ver} (this build reads {VERSION})");
+        bail!("unsupported version {ver} (this build reads {VERSION})");
     }
     let mode = r.u8()?;
     let flags = r.u8()?;
     let _reserved = r.u8()?;
     let avg_chunk = r.u32()?;
     let data_len = r.u64()?;
-    let n_entries = r.u32()? as usize;
-    let n_chunks = r.u32()? as usize;
-    let n_segments = r.u32()? as usize;
-    if n_entries > 50_000_000 || n_chunks > 200_000_000 || n_segments > 50_000_000 {
-        bail!("sca: absurd manifest");
+    let comp_len = r.u32()? as usize;
+    let raw_len = r.u32()? as usize;
+    if comp_len > (1 << 30) || raw_len > (1 << 30) {
+        bail!("absurd manifest");
+    }
+    let comp = r.take(comp_len)?;
+
+    let body_end = r.p;
+    let stored = r.take(32)?;
+    let actual = blake3::hash(&bytes[..body_end]);
+    if stored != actual.as_bytes() {
+        bail!("header checksum mismatch (corrupt or truncated)");
+    }
+    let data_start = r.p;
+
+    let raw = if comp_len == raw_len {
+        comp.to_vec()
+    } else {
+        zstd::bulk::decompress(comp, raw_len).context("manifest: corrupt")?
+    };
+    if raw.len() != raw_len {
+        bail!("manifest: wrong decompressed length");
     }
 
-    let mut entries = Vec::with_capacity(n_entries);
+    let mut m = R::new(&raw);
+    let base_name = m.str()?;
+    let base = if flags & FLAG_HAS_BASE != 0 {
+        Some((base_name, m.hash()?))
+    } else {
+        None
+    };
+
+    let dlen = m.u32()? as usize;
+    if dlen > (1 << 24) {
+        bail!("absurd dictionary");
+    }
+    let dict = if dlen == 0 {
+        None
+    } else {
+        Some(m.take(dlen)?.to_vec())
+    };
+
+    let n_entries = m.u32()? as usize;
+    if n_entries > 50_000_000 {
+        bail!("absurd manifest counts");
+    }
+
+    let mut entries = Vec::with_capacity(n_entries.min(1 << 20));
     for _ in 0..n_entries {
-        let name = r.str()?;
-        let kind = r.u8()?;
-        let perm = r.u32()?;
-        let mtime = r.i64()?;
-        let size = r.u64()?;
-        let mut hash = [0u8; 32];
-        hash.copy_from_slice(r.take(32)?);
-        let n = r.u32()? as usize;
+        let name = m.str()?;
+        let kind = m.u8()?;
+        let perm = m.u32()?;
+        let mtime = m.i64()?;
+        let size = m.u64()?;
+        let hash = m.hash8()?;
+        let n = m.u32()? as usize;
         if n > 100_000_000 {
-            bail!("sca: absurd entry");
+            bail!("absurd entry");
         }
-        let mut chunks = Vec::with_capacity(n);
+        let mut chunks = Vec::with_capacity(n.min(1 << 20));
         for _ in 0..n {
-            chunks.push(r.u32()?);
+            chunks.push(m.u32()?);
         }
         entries.push(Entry {
             name,
@@ -223,76 +314,96 @@ pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
         });
     }
 
-    let mut chunks = Vec::with_capacity(n_chunks);
+    let n_chunks = m.u32()? as usize;
+    if n_chunks > 200_000_000 {
+        bail!("absurd manifest counts");
+    }
+    let mut chunks = Vec::with_capacity(n_chunks.min(1 << 20));
     for _ in 0..n_chunks {
+        let orig_len = m.u32()?;
+        let kind = m.u8()?;
+        let (segment, in_seg, base_file, base_off) = if kind == CHUNK_IN_BASE {
+            (0, 0, m.u32()?, m.u64()?)
+        } else if kind == CHUNK_IN_SEGMENT {
+            (m.u32()?, m.u32()?, 0, 0)
+        } else {
+            bail!("unknown chunk kind {kind}");
+        };
         chunks.push(Chunk {
-            orig_len: r.u32()?,
-            segment: r.u32()?,
-            in_seg: r.u32()?,
+            orig_len,
+            kind,
+            segment,
+            in_seg,
+            base_file,
+            base_off,
         });
     }
 
-    let mut segments = Vec::with_capacity(n_segments);
+    let n_segments = m.u32()? as usize;
+    if n_segments > 50_000_000 {
+        bail!("absurd manifest counts");
+    }
+    let mut segments = Vec::with_capacity(n_segments.min(1 << 20));
     for _ in 0..n_segments {
         segments.push(Segment {
-            orig_len: r.u32()?,
-            comp_len: r.u32()?,
-            engine: r.u8()?,
-            offset: r.u64()?,
+            orig_len: m.u32()?,
+            comp_len: m.u32()?,
+            engine: m.u8()?,
+            offset: m.u64()?,
         });
     }
 
-    let body_end = r.p;
-    let stored = r.take(32)?;
-    let actual = blake3::hash(&bytes[..body_end]);
-    if stored != actual.as_bytes() {
-        bail!("sca: header checksum mismatch (corrupt or truncated)");
-    }
-    let data_start = r.p;
-
-    let m = Manifest {
+    let man = Manifest {
         mode,
         flags,
         avg_chunk,
         data_len,
+        base,
+        dict,
         entries,
         chunks,
         segments,
     };
-    validate(&m)?;
-    Ok((m, data_start))
+    validate(&man)?;
+    Ok((man, data_start))
 }
 
 fn validate(m: &Manifest) -> Result<()> {
     for (i, s) in m.segments.iter().enumerate() {
         if s.orig_len == 0 {
-            bail!("sca: segment {i} has zero length");
+            bail!("segment {i} has zero length");
         }
         let end = s
             .offset
             .checked_add(s.comp_len as u64)
-            .context("sca: segment offset overflow")?;
+            .context("segment offset overflow")?;
         if end > m.data_len {
-            bail!("sca: segment {i} points outside the data region");
+            bail!("segment {i} points outside the data region");
         }
     }
     for (i, c) in m.chunks.iter().enumerate() {
+        if c.orig_len == 0 {
+            bail!("chunk {i} has zero length");
+        }
+        if c.kind == CHUNK_IN_BASE {
+            if m.base.is_none() {
+                bail!("chunk {i} references a base, but the file has none");
+            }
+            continue;
+        }
         let s = m
             .segments
             .get(c.segment as usize)
-            .with_context(|| format!("sca: chunk {i} points at a missing segment"))?;
-        let end = c
-            .in_seg
-            .checked_add(c.orig_len)
-            .context("sca: chunk overflow")?;
+            .with_context(|| format!("chunk {i} points at a missing segment"))?;
+        let end = c.in_seg.checked_add(c.orig_len).context("chunk overflow")?;
         if end > s.orig_len {
-            bail!("sca: chunk {i} points outside its segment");
+            bail!("chunk {i} points outside its segment");
         }
     }
     for e in &m.entries {
         for &id in &e.chunks {
             if id as usize >= m.chunks.len() {
-                bail!("sca: entry {} points at a missing chunk", e.name);
+                bail!("entry {} points at a missing chunk", e.name);
             }
         }
     }
@@ -309,19 +420,24 @@ mod tests {
             flags: 0,
             avg_chunk: 1 << 20,
             data_len: 10,
+            base: None,
+            dict: None,
             entries: vec![Entry {
                 name: "a.txt".into(),
                 kind: KIND_FILE,
                 perm: 0o644,
                 mtime: 1234,
                 size: 10,
-                hash: [7u8; 32],
+                hash: [7u8; 8],
                 chunks: vec![0, 0],
             }],
             chunks: vec![Chunk {
                 orig_len: 10,
+                kind: CHUNK_IN_SEGMENT,
                 segment: 0,
                 in_seg: 0,
+                base_file: 0,
+                base_off: 0,
             }],
             segments: vec![Segment {
                 orig_len: 10,
@@ -344,6 +460,28 @@ mod tests {
     }
 
     #[test]
+    fn delta_and_dict_roundtrip() {
+        let mut m = sample_manifest();
+        m.flags = FLAG_HAS_BASE | FLAG_HAS_DICT;
+        m.base = Some(("ref".into(), [3u8; 32]));
+        m.dict = Some(vec![1, 2, 3, 4]);
+        m.chunks[0] = Chunk {
+            orig_len: 10,
+            kind: CHUNK_IN_BASE,
+            segment: 0,
+            in_seg: 0,
+            base_file: 2,
+            base_off: 99,
+        };
+        let h = encode_header(&m);
+        let (m2, _) = decode_header(&h).unwrap();
+        assert_eq!(m2.base.unwrap().0, "ref");
+        assert_eq!(m2.dict.unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(m2.chunks[0].kind, CHUNK_IN_BASE);
+        assert_eq!(m2.chunks[0].base_off, 99);
+    }
+
+    #[test]
     fn corruption_is_caught() {
         let m = sample_manifest();
         let mut h = encode_header(&m);
@@ -360,6 +498,14 @@ mod tests {
     fn chunk_outside_segment_is_rejected() {
         let mut m = sample_manifest();
         m.chunks[0].in_seg = 5;
+        let h = encode_header(&m);
+        assert!(decode_header(&h).is_err());
+    }
+
+    #[test]
+    fn base_chunk_without_base_is_rejected() {
+        let mut m = sample_manifest();
+        m.chunks[0].kind = CHUNK_IN_BASE;
         let h = encode_header(&m);
         assert!(decode_header(&h).is_err());
     }
