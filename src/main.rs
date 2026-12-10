@@ -195,28 +195,88 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
             .map(|(k, v)| format!("{k}×{v}"))
             .collect::<Vec<_>>()
             .join(" ");
-        let mut extra = String::new();
-        if info.from_base > 0 {
-            extra.push_str(&format!(", {} from ref", info.from_base));
-        }
-        if info.dict > 0 {
-            extra.push_str(&format!(", dict {}", human(info.dict as u64)));
-        }
         println!(
-            "{} → {}  {} → {}  {:.2}×  {:?}  [{}; {} chunks → {} segs, {} unique{}; mode {}]",
+            "{} → {}   {}   {:?}   [{}]{}",
             input.display(),
             out.display(),
-            human(info.raw),
-            human(image.len() as u64),
-            ratio,
+            o.mode.label(),
             t0.elapsed(),
             engines,
-            info.chunks,
-            info.segments,
-            human(info.unique_bytes),
-            extra,
-            o.mode.label(),
+            if info.dict > 0 {
+                format!("   dict {}", human(info.dict as u64))
+            } else {
+                String::new()
+            }
         );
+        println!(
+            "  {} → {}   {:.1}×",
+            human(info.raw),
+            human(image.len() as u64),
+            ratio
+        );
+
+        let mut lines: Vec<(String, String)> = Vec::new();
+        let saved = info.raw.saturating_sub(info.unique_bytes);
+        if saved > 0 {
+            lines.push((
+                "dedupe".into(),
+                format!(
+                    "{} of the input was already there ({} stored once)",
+                    pct(saved, info.raw),
+                    human(saved)
+                ),
+            ));
+        }
+        if info.from_base_bytes > 0 {
+            lines.push((
+                "delta".into(),
+                format!(
+                    "{} came from the reference tree ({})",
+                    pct(info.from_base_bytes, info.raw),
+                    human(info.from_base_bytes)
+                ),
+            ));
+        }
+        if info.transposed_bytes > 0 {
+            let segs = info.transposed_segments;
+            lines.push((
+                "transpose".into(),
+                format!(
+                    "{} of the input was stored as columns ({} segment{})",
+                    pct(info.transposed_bytes, info.raw),
+                    segs,
+                    if segs == 1 { "" } else { "s" }
+                ),
+            ));
+        }
+        let payload = info.payload.max(1);
+        let mut compress = format!(
+            "{} of new bytes → {}   {:.1}×",
+            human(info.new_bytes),
+            human(info.payload),
+            info.new_bytes as f64 / payload as f64
+        );
+        if let Some((base, exact)) = info.baseline {
+            let k = base as f64 / payload as f64;
+            let size = human(base);
+            let cmp = if exact {
+                format!("zstd-19: {size}")
+            } else {
+                format!("zstd-19 ≈ {size}")
+            };
+            let tail = if k > 1.005 {
+                format!("{k:.2}× more")
+            } else {
+                "a tie".to_string()
+            };
+            compress.push_str(&format!("   ({cmp}, {tail})"));
+        }
+        lines.push(("compress".into(), compress));
+
+        for (i, (k, v)) in lines.iter().enumerate() {
+            let last = i + 1 == lines.len();
+            println!("  {} {:9}  {}", if last { "└" } else { "├" }, k, v);
+        }
     }
 
     if o.rm {
@@ -368,6 +428,20 @@ fn human(n: u64) -> String {
         format!("{n} B")
     } else {
         format!("{v:.2} {}", U[i])
+    }
+}
+
+/// Percent of `part` in `whole`, with one decimal below 10% so a small win
+/// does not round away to zero.
+fn pct(part: u64, whole: u64) -> String {
+    if whole == 0 {
+        return "0%".into();
+    }
+    let v = 100.0 * part as f64 / whole as f64;
+    if v >= 10.0 {
+        format!("{v:.0}%")
+    } else {
+        format!("{v:.1}%")
     }
 }
 

@@ -104,6 +104,15 @@ impl Engine {
     }
 }
 
+/// zstd at level 19 with the window the `zstd` CLI uses at that level
+/// (8 MiB), so the comparison is against `tar | zstd -19` and not against a
+/// one-shot call that quietly grows its window to cover the whole input.
+pub fn zstd19(src: &[u8]) -> Result<Vec<u8>> {
+    let mut c = zstd::bulk::Compressor::new(19).context("zstd baseline")?;
+    c.window_log(23).context("zstd baseline window")?;
+    c.compress(src).context("zstd baseline compress")
+}
+
 /// A candidate is an engine plus the level it should run at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Candidate {

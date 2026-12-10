@@ -12,7 +12,21 @@ best codec per segment, and can store only what differs from a reference. The
 file records what it did, so **decompression never needs a flag**: any `sca`
 decodes any `.sca`.
 
-Status: **v0.4 (alpha)**. The container is versioned; the policy and the native
+Every run ends with a receipt for where the bytes went:
+
+```
+$ sca logs/
+logs/ → logs.sca   balanced   2.0s   [zstd×1]
+  1.76 MiB → 38.96 KiB   46.3×
+  ├ transpose  100% of the input was stored as columns (1 segment)
+  └ compress   1.76 MiB of new bytes → 31.28 KiB   57.6×   (zstd-19: 65.08 KiB, 2.08× more)
+```
+
+`zstd-19` there is the same bytes, without tar headers, so it is what the
+compressor actually had to beat. When copies or a reference tree are involved,
+the `dedupe` and `delta` lines account for them first.
+
+Status: **v0.5 (alpha)**. The container is versioned; the policy and the native
 engine are the parts that will grow.
 
 ## Build
@@ -46,7 +60,9 @@ sca bench <path>...         compare all modes on real data
 
 Safety: never deletes the source unless `--rm`; never overwrites without `-f`;
 writes atomically (`.tmp` then rename); verifies by re-decoding after packing;
-stores incompressible data raw instead of expanding it.
+stores incompressible data raw instead of expanding it. The archive is **never
+larger than zstd-19 on the same bytes**: if the picked engine loses that
+comparison, the segment is stored as zstd and the transform is dropped.
 
 ### Differential mode
 
@@ -105,7 +121,7 @@ encode seconds.
 
 | corpus | `tar\|zstd-19` | `tar\|zstd-3` | `tar\|xz-9` | `sca --balanced` | `sca --size` |
 |---|---|---|---|---|---|
-| 400 JSON logs, 1.8 MiB | 0.069 / 0.1 s | — | 0.065 / 0.1 s | **0.040** / 2.0 s | **0.040** / 5.0 s |
+| 400 JSON logs, 1.8 MiB | 0.069 / 0.1 s | — | 0.065 / 0.1 s | **0.038** / 2.0 s | **0.038** / 5.0 s |
 | enwik8, 95 MiB text | 25.71 / 49 s | 33.84 / 0.3 s | **23.71** / 62 s | **23.71** / 74 s | **23.71** / 248 s |
 | Rust source, 158 MiB | 15.23 / 37 s | 22.40 / 0.3 s | **8.80** / 35 s | **8.80** / 32 s | **8.80** / 144 s |
 
@@ -131,17 +147,24 @@ encode seconds.
 
 - On **large homogeneous** data `sca` matches the best single tool; `--balanced`
   does it in the same time or faster, and never loses to a wrong guess.
-- On **structured logs** the column transpose wins big: 38% under xz and 42%
+- On **structured logs** the column transpose wins big: 41% under xz and 45%
   under zstd, still one command.
+- **Never worse than the baseline**: on the same bytes, `sca` never comes out
+  larger than zstd-19 alone, because that comparison is a real fallback, not a
+  claim.
 - On **small text** the native engine wins: 2% over both on a 10 MiB slice.
 - On **large text** the LZ window wins; the policy measures that and picks xz.
 - **Delta is the real win**: 17× over the best single tool.
 - `--size` is a true best-of, so it costs the sum of its candidates.
 
-## Limitations (v0.4)
+## Limitations (v0.5)
 
 - The image is built in memory; very large inputs need RAM.
 - Segments are capped at 256 MiB.
+- `--time` skips the baseline entirely (there is nothing to compare: zstd is
+  also the engine), so it prints no `zstd-19` figure.
+- Above 16 MiB per segment the baseline is estimated from a probe and shown
+  with `≈`; measuring zstd-19 over 256 MiB would slow every run for a report.
 - No streaming API yet, no random access.
 - Symlinks are Unix-only; hard links are stored as separate files (deduped).
 - Delta archives are not self-contained: keep the reference.
@@ -155,6 +178,7 @@ encode seconds.
 - [ ] Sharded prior: compress small files like large ones
 - [ ] A second mixer stage and a longer match model for cm
 - [x] Columnar transform for JSON/CSV
+- [x] Per-run receipt: dedupe, delta, transpose, and a zstd-19 baseline
 - [ ] Streaming pack/unpack
 
 ## License

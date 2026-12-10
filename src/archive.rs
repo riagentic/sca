@@ -19,7 +19,7 @@ use crate::container::{
 };
 use crate::engines::Engine;
 use crate::fields;
-use crate::policy::{Chooser, Mode};
+use crate::policy::{Chooser, Mode, SAMPLE_BYTES};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -31,14 +31,36 @@ use std::time::{Duration, Instant};
 const READ_BLOCK: usize = 8 << 20;
 const MAX_SEGMENT: u32 = 256 << 20;
 const CALIBRATION_SAMPLES: usize = 6;
+/// At or below this size the zstd-19 baseline is measured on the whole
+/// segment; above it, it is estimated from the probe. Measuring a whole
+/// 256 MiB segment with zstd would slow every large run down for a report.
+const BASELINE_EXACT: usize = 16 << 20;
+
+/// Grow a probe's size to the whole segment.
+fn scale(probe_len: usize, probe_bytes: usize, total: usize) -> u64 {
+    if probe_bytes == 0 {
+        return 0;
+    }
+    (probe_len as f64 * total as f64 / probe_bytes as f64).round() as u64
+}
 
 #[derive(Debug, Default)]
 pub struct PackInfo {
+    /// Bytes the input holds, duplicates included.
     pub raw: u64,
+    /// Bytes that survived dedupe (the new run plus anything from the base).
     pub unique_bytes: u64,
-    pub chunks: usize,
-    pub segments: usize,
-    pub from_base: usize,
+    /// Bytes that had to be compressed, i.e. the unique run without the base.
+    pub new_bytes: u64,
+    pub from_base_bytes: u64,
+    pub transposed_segments: usize,
+    pub transposed_bytes: u64,
+    /// Compressed segment bytes, before the manifest.
+    pub payload: u64,
+    /// What zstd-19 alone would have cost for the same bytes, and whether it
+    /// was measured (`true`) or estimated from a probe (`false`). `None` in
+    /// `--time`, where zstd is the engine and the comparison is trivial.
+    pub baseline: Option<(u64, bool)>,
     pub engines: Vec<(String, usize)>,
     pub dict: usize,
 }
@@ -567,7 +589,7 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
         .num_threads(threads)
         .build()
         .context("cannot start worker pool")?;
-    let results: Vec<Result<(u8, u8, Vec<u8>)>> = pool.install(|| {
+    let results: Vec<Result<(u8, u8, Option<(u64, bool)>, u32, Vec<u8>)>> = pool.install(|| {
         tasks
             .par_iter()
             .map(|ids| {
@@ -577,6 +599,23 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
                         data.extend_from_slice(&b.sources[src as usize].bytes()?);
                     }
                 }
+                // What `tar | zstd -19` would see: the bytes as they arrived,
+                // before any transform. On a small segment the baseline is
+                // measured whole (in parallel, so it costs no wall time); on a
+                // large one it is estimated from a probe.
+                let raw_len = data.len();
+                let exact = raw_len <= BASELINE_EXACT;
+                let raw_probe = if o.mode == Mode::Time {
+                    Vec::new()
+                } else {
+                    crate::policy::sample(&data)
+                };
+                let raw_copy = if o.mode != Mode::Time && exact {
+                    Some(data.clone())
+                } else {
+                    None
+                };
+
                 // Transpose the whole segment, not one file: columns only pay
                 // off when many records share a shape.
                 let mut transform = 0u8;
@@ -589,8 +628,118 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
                         }
                     }
                 }
-                let (engine, out) = chooser.compress(&data);
-                Ok((engine as u8, transform, out))
+                // A transposed blob is column-major, so the default probe
+                // (two contiguous windows) would judge every engine on one
+                // field. Probe across columns instead.
+                let probe = if transform == 0 {
+                    crate::policy::sample(&data)
+                } else {
+                    fields::sample(&data, SAMPLE_BYTES)
+                        .unwrap_or_else(|| crate::policy::sample(&data))
+                };
+                let mut stored = data.len();
+
+                // The reported baseline is zstd-19 on the raw bytes, exactly
+                // what `tar | zstd -19` would compress. The safety net runs on
+                // the bytes actually handed to the engine, which differ under
+                // a transform.
+                let zprobe = if o.mode == Mode::Time {
+                    None
+                } else {
+                    crate::engines::zstd19(&probe).ok().map(|v| v.len())
+                };
+                let raw_zprobe = if o.mode == Mode::Time {
+                    None
+                } else {
+                    crate::engines::zstd19(&raw_probe).ok().map(|v| v.len())
+                };
+
+                let mut pick;
+                let mut zsafe: Option<Vec<u8>> = None;
+                let mut zraw: Option<Vec<u8>> = None;
+                if o.mode == Mode::Time {
+                    let (cand, _) = chooser.pick_on(&data, &probe);
+                    pick = chooser.compress_with(&data, cand);
+                } else if o.mode == Mode::Size {
+                    // `compress_all` already runs zstd on these bytes, so the
+                    // safety net needs nothing extra; the baseline still wants
+                    // the untransformed bytes.
+                    let raw = raw_copy.as_deref().unwrap_or(&data);
+                    let (p, z) = rayon::join(
+                        || chooser.compress_all(&data),
+                        || {
+                            if exact {
+                                crate::engines::zstd19(raw).ok()
+                            } else {
+                                None
+                            }
+                        },
+                    );
+                    pick = p;
+                    zraw = z;
+                } else {
+                    let (cand, cand_probe) = chooser.pick_on(&data, &probe);
+                    // `zstd` only runs for real when it may win: always on a
+                    // small segment, otherwise when its probe looks cheaper.
+                    let suspect = zprobe.map_or(false, |z| z < cand_probe);
+                    let run_safe = exact || suspect;
+                    let raw = raw_copy.as_deref().unwrap_or(&data);
+                    let (p, (safe, r)) = rayon::join(
+                        || chooser.compress_with(&data, cand),
+                        || {
+                            if transform == 0 && exact {
+                                // Same bytes as the engine sees, so one run
+                                // serves as both safety net and baseline.
+                                let z = crate::engines::zstd19(&data).ok();
+                                (z.clone(), z)
+                            } else {
+                                rayon::join(
+                                    || {
+                                        if run_safe {
+                                            crate::engines::zstd19(&data).ok()
+                                        } else {
+                                            None
+                                        }
+                                    },
+                                    || {
+                                        if exact {
+                                            crate::engines::zstd19(raw).ok()
+                                        } else {
+                                            None
+                                        }
+                                    },
+                                )
+                            }
+                        },
+                    );
+                    pick = p;
+                    zsafe = safe;
+                    zraw = r;
+                }
+                let baseline = match &zraw {
+                    Some(z) => Some((z.len() as u64, true)),
+                    None => raw_zprobe.map(|z| (scale(z, raw_probe.len(), raw_len), false)),
+                };
+                // The archive is never larger than zstd-19 on the same bytes:
+                // if it won, store its output and drop the transform.
+                // `zsafe` holds zstd on the bytes the engine was given, so it
+                // only wins with the transform kept; `zraw` holds raw bytes.
+                let mut best_z: Option<(Vec<u8>, bool)> = zsafe.map(|z| (z, false));
+                if let Some(z) = zraw.take() {
+                    if best_z.as_ref().map_or(true, |(b, _)| z.len() < b.len()) {
+                        best_z = Some((z, true));
+                    }
+                }
+                if let Some((z, raw)) = best_z {
+                    if z.len() < pick.1.len() {
+                        pick = (Engine::Zstd, z);
+                        if raw {
+                            transform = 0;
+                            stored = raw_len;
+                        }
+                    }
+                }
+                Ok((pick.0 as u8, transform, baseline, stored as u32, pick.1))
             })
             .collect()
     });
@@ -599,14 +748,31 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     let mut blobs: Vec<Vec<u8>> = Vec::with_capacity(tasks.len());
     let mut offset = 0u64;
     let mut hist: HashMap<&'static str, usize> = HashMap::new();
+    let mut new_bytes = 0u64;
+    let mut transposed = (0usize, 0u64);
+    let mut baseline: Option<(u64, bool)> = if o.mode == Mode::Time {
+        None
+    } else {
+        Some((0, true))
+    };
     for (r, ids) in results.into_iter().zip(&tasks) {
-        let (engine, transform, out) = r?;
+        let (engine, transform, base, stored, out) = r?;
         let orig: u32 = ids.iter().map(|&id| b.chunks[id as usize].len()).sum();
+        new_bytes += orig as u64;
+        if transform != 0 {
+            transposed.0 += 1;
+            transposed.1 += orig as u64;
+        }
+        baseline = match (baseline, base) {
+            (Some((acc, exact)), Some((n, e))) => Some((acc + n, exact && e)),
+            _ => None,
+        };
         *hist
             .entry(Engine::from_id(engine).unwrap().name())
             .or_default() += 1;
         segments.push(Segment {
             orig_len: orig,
+            stored_len: stored,
             comp_len: out.len() as u32,
             engine,
             transform,
@@ -616,12 +782,12 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
         blobs.push(out);
     }
 
-    let mut from_base = 0usize;
+    let mut from_base_bytes = 0u64;
     let mut chunks: Vec<Chunk> = Vec::with_capacity(n);
     for (id, rec) in b.chunks.iter().enumerate() {
         match rec {
             ChunkRec::Base { file, off, len } => {
-                from_base += 1;
+                from_base_bytes += *len as u64;
                 chunks.push(Chunk {
                     orig_len: *len,
                     kind: CHUNK_IN_BASE,
@@ -681,9 +847,12 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     let info = PackInfo {
         raw,
         unique_bytes: b.chunks.iter().map(|c| c.len() as u64).sum(),
-        chunks: n,
-        segments: tasks.len(),
-        from_base,
+        new_bytes,
+        from_base_bytes,
+        transposed_segments: transposed.0,
+        transposed_bytes: transposed.1,
+        payload: offset,
+        baseline,
         engines,
         dict: manifest.dict.as_ref().map(|d| d.len()).unwrap_or(0),
     };
@@ -902,10 +1071,11 @@ impl<'a> ChunkCache<'a> {
             let s = segs
                 .get(sid as usize)
                 .with_context(|| format!("segment {sid} out of range"))?;
-            let (off, clen, olen, eng) = (
+            let (off, clen, olen, slen, eng) = (
                 s.offset as usize,
                 s.comp_len as usize,
                 s.orig_len as usize,
+                s.stored_len as usize,
                 s.engine,
             );
             let end = off.checked_add(clen).context("segment overflow")?;
@@ -915,7 +1085,10 @@ impl<'a> ChunkCache<'a> {
             let engine =
                 Engine::from_id(eng).with_context(|| format!("unknown engine id {eng}"))?;
             let raw =
-                engine.decompress(&self.data[off..end], olen, self.manifest.dict.as_deref())?;
+                engine.decompress(&self.data[off..end], slen, self.manifest.dict.as_deref())?;
+            if raw.len() != slen {
+                bail!("segment {sid} decoded to the wrong length");
+            }
             let outp = if s.transform == 0 {
                 raw
             } else {

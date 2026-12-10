@@ -241,3 +241,44 @@ fn structured_logs_roundtrip_through_the_transpose() {
         csv.len()
     );
 }
+
+#[test]
+fn summary_shows_where_the_saving_came_from() {
+    let t = Temp::new("report");
+    let src = t.path().join("logs");
+    fs::create_dir_all(&src).unwrap();
+    let mut csv = String::from("ts,user,level,ms\n");
+    for i in 0..1200 {
+        csv.push_str(&format!(
+            "{},u{},{},{}\n",
+            1700000000 + i,
+            i % 9,
+            i % 50,
+            i % 7
+        ));
+    }
+    fs::write(src.join("a.csv"), &csv).unwrap();
+    fs::write(src.join("copy.csv"), &csv).unwrap();
+
+    let out = sca(&[src.to_str().unwrap()]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    ok(out);
+    for what in ["dedupe", "transpose", "compress", "zstd-19"] {
+        assert!(text.contains(what), "summary has no {what}:\n{text}");
+    }
+
+    // `--time` never measures a baseline, so it must not claim one.
+    let arch = PathBuf::from(format!("{}.sca", src.display()));
+    fs::remove_file(&arch).unwrap();
+    let out = sca(&["--time", src.to_str().unwrap()]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    ok(out);
+    assert!(
+        !text.contains("zstd-19"),
+        "time mode measured a baseline:\n{text}"
+    );
+    assert!(
+        text.contains("compress"),
+        "summary has no compress line:\n{text}"
+    );
+}

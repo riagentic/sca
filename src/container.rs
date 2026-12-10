@@ -17,7 +17,7 @@
 use anyhow::{Context, Result, bail};
 
 pub const MAGIC: &[u8; 4] = b"SCA1";
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 
 pub const KIND_FILE: u8 = 0;
 pub const KIND_DIR: u8 = 1;
@@ -55,7 +55,11 @@ pub struct Chunk {
 /// Compression unit. One engine, one blob.
 #[derive(Clone, Debug)]
 pub struct Segment {
+    /// Bytes of the segment once decoded (chunks are sliced from this).
     pub orig_len: u32,
+    /// Bytes handed to the engine: equal to `orig_len` unless a transform
+    /// changed the representation.
+    pub stored_len: u32,
     pub comp_len: u32,
     pub engine: u8,
     /// 0 = raw, 1 = field-transposed (see `fields.rs`).
@@ -198,6 +202,7 @@ pub fn encode_header(m: &Manifest) -> Vec<u8> {
     b.u32(m.segments.len() as u32);
     for s in &m.segments {
         b.u32(s.orig_len);
+        b.u32(s.stored_len);
         b.u32(s.comp_len);
         b.u8(s.engine);
         b.u8(s.transform);
@@ -350,6 +355,7 @@ pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
     for _ in 0..n_segments {
         segments.push(Segment {
             orig_len: m.u32()?,
+            stored_len: m.u32()?,
             comp_len: m.u32()?,
             engine: m.u8()?,
             transform: m.u8()?,
@@ -374,8 +380,14 @@ pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
 
 fn validate(m: &Manifest) -> Result<()> {
     for (i, s) in m.segments.iter().enumerate() {
-        if s.orig_len == 0 {
+        if s.orig_len == 0 || s.stored_len == 0 {
             bail!("segment {i} has zero length");
+        }
+        if s.transform == 0 && s.stored_len != s.orig_len {
+            bail!("segment {i} changes length without a transform");
+        }
+        if s.transform > 1 {
+            bail!("segment {i} uses an unknown transform");
         }
         let end = s
             .offset
@@ -445,6 +457,7 @@ mod tests {
             }],
             segments: vec![Segment {
                 orig_len: 10,
+                stored_len: 10,
                 comp_len: 10,
                 engine: 0,
                 transform: 0,

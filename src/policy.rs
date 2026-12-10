@@ -52,7 +52,7 @@ const CM_MAX_SEGMENT: usize = 16 << 20;
 ///
 /// Contiguous, not strided: a strided sample destroys the long-range matches
 /// an LZ codec lives on and flatters a predictor, which skews the choice.
-const SAMPLE_BYTES: usize = 1 << 20;
+pub const SAMPLE_BYTES: usize = 1 << 20;
 
 pub fn sample(chunk: &[u8]) -> Vec<u8> {
     if chunk.len() <= SAMPLE_BYTES {
@@ -120,12 +120,28 @@ impl Chooser {
         !(c.engine == Engine::Cm && len > CM_MAX_SEGMENT)
     }
 
-    /// Pick the engine for one segment.
-    pub fn pick(&self, chunk: &[u8]) -> Candidate {
-        if self.shortlist.len() <= 1 || chunk.is_empty() {
-            return self.shortlist[0];
+    /// Pick the engine for one segment, judging on `probe`.
+    ///
+    /// A transposed segment is column-major, so the caller passes a probe that
+    /// reads across columns instead of one contiguous window of a column.
+    pub fn pick_on(&self, chunk: &[u8], probe: &[u8]) -> (Candidate, usize) {
+        // Past the CM cap the choice is between long-window LZ engines, and a
+        // 1 MiB probe cannot see the long-range matches that decide such a
+        // segment: xz's 64 MiB window wins there in practice. Probing would
+        // only add time and noise.
+        if chunk.len() > CM_MAX_SEGMENT {
+            let xz = Candidate {
+                engine: Engine::Xz,
+                level: 9,
+            };
+            if Self::allowed(xz, chunk.len()) {
+                return (xz, 0);
+            }
         }
-        let s = sample(chunk);
+        if self.shortlist.len() <= 1 || chunk.is_empty() {
+            return (self.shortlist[0], usize::MAX);
+        }
+        let s = probe;
         let mut best = self.shortlist[0];
         let mut best_len = usize::MAX;
         for c in self
@@ -143,34 +159,32 @@ impl Chooser {
                 best = *c;
             }
         }
-        best
+        (best, best_len)
     }
 
-    /// Compress one segment, falling back to `Store` when compression loses.
-    /// In `Size` mode every candidate runs and the smallest output wins.
-    pub fn compress(&self, chunk: &[u8]) -> (Engine, Vec<u8>) {
-        if self.mode == Mode::Size {
-            let mut best: Option<(Engine, Vec<u8>)> = None;
-            for c in candidates(self.mode, self.dict.is_some())
-                .into_iter()
-                .filter(|c| Self::allowed(*c, chunk.len()))
-            {
-                if let Ok(out) = c.engine.compress(chunk, c.level, self.dict.as_deref()) {
-                    if best.as_ref().map_or(true, |(_, b)| out.len() < b.len()) {
-                        best = Some((c.engine, out));
-                    }
-                }
-            }
-            if let Some((e, out)) = best {
-                if out.len() < chunk.len() {
-                    return (e, out);
-                }
-            }
-            return (Engine::Store, chunk.to_vec());
-        }
-        let c = self.pick(chunk);
+    /// Compress one segment with a candidate chosen elsewhere.
+    pub fn compress_with(&self, chunk: &[u8], c: Candidate) -> (Engine, Vec<u8>) {
         match c.engine.compress(chunk, c.level, self.dict.as_deref()) {
             Ok(out) if out.len() < chunk.len() => (c.engine, out),
+            _ => (Engine::Store, chunk.to_vec()),
+        }
+    }
+
+    /// `--size`: run every candidate and keep the smallest.
+    pub fn compress_all(&self, chunk: &[u8]) -> (Engine, Vec<u8>) {
+        let mut best: Option<(Engine, Vec<u8>)> = None;
+        for c in candidates(self.mode, self.dict.is_some())
+            .into_iter()
+            .filter(|c| Self::allowed(*c, chunk.len()))
+        {
+            if let Ok(out) = c.engine.compress(chunk, c.level, self.dict.as_deref()) {
+                if best.as_ref().map_or(true, |(_, b)| out.len() < b.len()) {
+                    best = Some((c.engine, out));
+                }
+            }
+        }
+        match best {
+            Some((e, out)) if out.len() < chunk.len() => (e, out),
             _ => (Engine::Store, chunk.to_vec()),
         }
     }
@@ -200,7 +214,8 @@ mod tests {
         let data = "the quick brown fox jumps over the lazy dog\n".repeat(20_000);
         let bytes = data.as_bytes();
         ch.calibrate(&[sample(bytes)]);
-        let (engine, out) = ch.compress(bytes);
+        let (c, _) = ch.pick_on(bytes, &sample(bytes));
+        let (engine, out) = ch.compress_with(bytes, c);
         assert_ne!(engine, Engine::Store);
         assert!(out.len() < bytes.len() / 2);
     }
@@ -212,7 +227,7 @@ mod tests {
         let data: Vec<u8> = (0..64u32 * 1024)
             .map(|i| blake3::hash(&i.to_le_bytes()).as_bytes()[0])
             .collect();
-        let (engine, out) = ch.compress(&data);
+        let (engine, out) = ch.compress_all(&data);
         assert_eq!(engine, Engine::Store);
         assert_eq!(out.len(), data.len());
     }

@@ -130,6 +130,52 @@ pub fn decode(blob: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A probe drawn from every column.
+///
+/// A transposed blob is column-major: one contiguous window holds a single
+/// field's values, which is a poor test of how a codec will do on the whole
+/// segment. This reads the head and the middle of each column instead, so the
+/// engine choice sees the timestamps *and* the messages.
+pub fn sample(blob: &[u8], budget: usize) -> Option<Vec<u8>> {
+    if blob.len() < 14 || &blob[..4] != MAGIC {
+        return None;
+    }
+    let n = u32::from_le_bytes(blob[6..10].try_into().ok()?) as usize;
+    let k = u32::from_le_bytes(blob[10..14].try_into().ok()?) as usize;
+    if n == 0 || k == 0 || k > 4096 {
+        return None;
+    }
+    let per = (budget / (2 * k)).max(64);
+    let mut out = Vec::with_capacity(budget);
+    let mut pos = 14usize;
+    for _ in 0..k {
+        let start = pos;
+        for _ in 0..n {
+            if pos + 4 > blob.len() {
+                return None;
+            }
+            let len = u32::from_le_bytes(blob[pos..pos + 4].try_into().ok()?) as usize;
+            pos += 4;
+            if pos + len > blob.len() {
+                return None;
+            }
+            pos += len;
+        }
+        let col = &blob[start..pos];
+        if col.is_empty() {
+            continue;
+        }
+        let take = per.min(col.len());
+        out.extend_from_slice(&col[..take]);
+        if col.len() > take {
+            let mid = col.len() / 2;
+            let more = per.min(col.len() - mid);
+            out.extend_from_slice(&col[mid..mid + more]);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +230,22 @@ mod tests {
             }
         }
         assert!(detect(s.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn sample_reaches_every_column() {
+        let mut data = String::new();
+        for i in 0..800 {
+            data.push_str(&format!("{i},alpha{i},tail-mark-{}\n", i % 3));
+        }
+        let blob = encode(data.as_bytes(), b',');
+        let probe = sample(&blob, 4096).unwrap();
+        assert!(!probe.is_empty());
+        assert!(probe.len() <= 4096 + 128 * 16);
+        assert_eq!(probe, sample(&blob, 4096).unwrap());
+        // The last column is far from the start of the blob, yet it is probed.
+        let needle = b"tail-mark-";
+        assert!(probe.windows(needle.len()).any(|w| w == needle));
     }
 
     #[test]
