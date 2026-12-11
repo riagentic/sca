@@ -451,3 +451,20 @@ fn verbose_prints_progress_and_jobs_sets_workers() {
         csv.as_bytes()
     );
 }
+
+/// The animated line must never reach piped output: scripts and CI see the
+/// receipt only, no escape codes.
+#[test]
+fn piped_output_carries_no_progress_escapes() {
+    let t = Temp::new("notty");
+    let src = t.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("a.txt"), "hello\n".repeat(50_000)).unwrap();
+    let out = sca(&[src.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    ok(out);
+    assert!(
+        !err.contains("\x1b["),
+        "progress leaked into piped stderr: {err:?}"
+    );
+}

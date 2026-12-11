@@ -72,6 +72,21 @@ and `--size`, a segment is compared with zstd-19 on the same bytes: up to
 zstd-19 run when it could win, so the archive does not knowingly lose it. When
 zstd wins, the transform is dropped. `--time` trades that check for speed.
 
+### Progress
+
+On a terminal, a live line shows what is happening at this moment — the
+current phase (reading, compressing, writing, verifying), the file or segment
+being worked on, bytes done and percentage:
+
+```text
+⠹ compressing  3/17 segments  24.13 MiB / 87.02 MiB (27%)  4.2s
+```
+
+It is redrawn in place and never scrolls your output away, and the spinner
+keeps moving even while one long segment is being compressed. `-q` hides it,
+`-v` replaces it with per-file lines, and piped output (scripts, CI) is never
+animated.
+
 ### Differential mode
 
 ```sh
@@ -221,7 +236,7 @@ deleted):
 - `--size` is a true best-of, so it costs the sum of its candidates — unless
   a probe shows the bytes are incompressible, where none of them can win.
 
-## Limitations (v0.8)
+## Limitations (v0.9)
 
 - Packing holds one wave of segments (workers × up to 256 MiB) plus the
   manifest; the archive itself is spooled. That spool needs temporary disk
@@ -263,6 +278,7 @@ deleted):
 - [x] Per-run receipt: dedupe, delta, transpose, and a zstd-19 baseline
 - [x] Parallel compression and decompression, `-v` progress, `-j` workers
 - [x] Pack and unpack without holding the archive in RAM
+- [x] Live terminal progress: phases, counters, and a spinner that never freezes
 
 ## License
 

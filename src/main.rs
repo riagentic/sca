@@ -15,9 +15,11 @@ mod delta;
 mod engines;
 mod fields;
 mod policy;
+mod progress;
 
 use anyhow::{Context, Result, bail};
 use policy::Mode;
+use progress::Progress;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -182,12 +184,20 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
     }
 
     let t0 = Instant::now();
+    // The animated line is for interactive use only: `-v` prints its own
+    // lines, `-q` and non-terminals stay silent.
+    let progress = if o.quiet || o.verbose {
+        Progress::off()
+    } else {
+        Progress::auto()
+    };
     let opts = archive::Options {
         mode: o.mode,
         base: o.delta.clone(),
         transform: !o.raw,
         verbose: o.verbose && !o.quiet,
         jobs: o.jobs,
+        progress: progress.clone(),
         ..Default::default()
     };
     let tmp = out.with_extension("sca.tmp");
@@ -198,7 +208,7 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
     // the bytes on disk, not the encoder's idea of them. The old output (if
     // any) is still untouched until this passes.
     if o.verify
-        && let Err(e) = archive::verify_file(&tmp, o.delta.as_deref(), false, o.jobs)
+        && let Err(e) = archive::verify_file(&tmp, o.delta.as_deref(), false, o.jobs, &progress)
     {
         discard(&tmp);
         return Err(e).context("post-write verification failed");
@@ -207,6 +217,7 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
         remove_any(&out)?;
     }
     std::fs::rename(&tmp, &out).with_context(|| format!("rename to {}", out.display()))?;
+    progress.finish();
 
     let ratio = info.raw as f64 / image_len as f64;
     if !o.quiet {
@@ -319,8 +330,21 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
 }
 
 fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
+    let progress = if o.quiet || o.verbose {
+        Progress::off()
+    } else {
+        Progress::auto()
+    };
+
     if o.test {
-        let raw = archive::verify_file(input, o.delta.as_deref(), o.verbose && !o.quiet, o.jobs)?;
+        let raw = archive::verify_file(
+            input,
+            o.delta.as_deref(),
+            o.verbose && !o.quiet,
+            o.jobs,
+            &progress,
+        )?;
+        progress.finish();
         if !o.quiet {
             println!("ok  {}  {} verified", input.display(), human(raw));
         }
@@ -368,6 +392,7 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
         o.delta.as_deref(),
         o.verbose && !o.quiet,
         o.jobs,
+        &progress,
     ) {
         Ok(info) => info,
         Err(e) => {
@@ -379,7 +404,7 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
     // Check the archive again before it replaces anything: a corrupt or
     // truncated file must not cost the caller their previous output.
     if o.verify
-        && let Err(e) = archive::verify_file(input, o.delta.as_deref(), false, o.jobs)
+        && let Err(e) = archive::verify_file(input, o.delta.as_deref(), false, o.jobs, &progress)
     {
         discard(&tmp);
         return Err(e).context("post-write verification failed");
@@ -388,6 +413,7 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
         remove_any(&out)?;
     }
     std::fs::rename(&tmp, &out).with_context(|| format!("rename to {}", out.display()))?;
+    progress.finish();
 
     if !o.quiet {
         println!(
@@ -444,7 +470,7 @@ fn bench_one(path: &Path, _default: Mode) -> Result<()> {
         )?;
         let enc = t0.elapsed();
         let t1 = Instant::now();
-        let raw = archive::verify(&image, None, false, None)?;
+        let raw = archive::verify(&image, None, false, None, &Progress::off())?;
         let dec = t1.elapsed();
         let engines = info
             .engines
@@ -531,6 +557,10 @@ OPTIONS
   -l, --list                  list archive contents
   -q, --quiet                 errors only
   -h, --help                  this text
-  -V, --version               version"
+  -V, --version               version
+
+On a terminal, a live progress line shows the current phase (reading,
+compressing, writing, verifying) with bytes and percentage. -q hides it;
+-v prints per-file lines instead. Piped output is never animated."
     );
 }

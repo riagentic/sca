@@ -1,6 +1,6 @@
 [package]
 name = "sca"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -9,6 +9,7 @@ repository = "https://github.com/riagentic/sca"
 
 [dependencies]
 anyhow = "1"
+libc = "0.2"
 rayon = "1"
 blake3 = "1"
 zstd = "0.14"

@@ -21,12 +21,14 @@ use crate::delta;
 use crate::engines::Engine;
 use crate::fields;
 use crate::policy::{Chooser, Mode, SAMPLE_BYTES};
+use crate::progress::Progress;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -108,6 +110,8 @@ pub struct Options {
     /// Compressed bytes to hold before spooling to disk while writing an
     /// archive file. `pack` keeps everything in memory and ignores it.
     pub spill_cap: u64,
+    /// Animated progress line on stderr; off in tests and `bench`.
+    pub progress: Progress,
 }
 
 impl Default for Options {
@@ -119,6 +123,7 @@ impl Default for Options {
             verbose: false,
             jobs: None,
             spill_cap: SPILL_CAP,
+            progress: Progress::default(),
         }
     }
 }
@@ -236,6 +241,9 @@ struct Builder {
     /// differ, because there is nothing else it could mean.
     base_unnamed: bool,
     verbose: bool,
+    progress: Progress,
+    /// Files seen so far, for the progress line.
+    nfiles: u64,
 }
 
 impl Builder {
@@ -480,6 +488,13 @@ fn walk(dir: &Path, prefix: &str, b: &mut Builder, entries: &mut Vec<Entry>) -> 
             raw += walk(&path, &rel, b, entries)?;
         } else {
             let (ids, hash, size) = chunk_file(&rel, &path, b)?;
+            b.nfiles += 1;
+            b.progress.add(size);
+            b.progress.detail(&format!(
+                "{} {}",
+                b.nfiles,
+                if b.nfiles == 1 { "file" } else { "files" }
+            ));
             if b.verbose {
                 eprintln!(
                     "  + {rel}  {}  ({} chunk{})",
@@ -750,6 +765,24 @@ impl BlobSink {
     }
 }
 
+/// A writer that reports every byte to the progress line.
+struct Counted<'a, W: Write + ?Sized> {
+    w: &'a mut W,
+    p: &'a Progress,
+}
+
+impl<W: Write + ?Sized> Write for Counted<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.w.write(buf)?;
+        self.p.add(n as u64);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.w.flush()
+    }
+}
+
 /// Build a complete `.sca` image in memory. Tests and `bench` use this; the
 /// CLI writes straight to a file with [`pack_file`], so a large tree does not
 /// have to fit in RAM twice.
@@ -770,11 +803,16 @@ pub fn pack_file(input: &Path, o: &Options, dest: &Path) -> Result<(u64, PackInf
         let mut sink = BlobSink::spilling(o.spill_cap, dest.to_path_buf());
         let (header, info) = pack_to(input, o, &mut sink)?;
         let image_len = header.len() as u64 + sink.len();
+        o.progress.phase_total("writing", image_len);
         let file = File::create(dest).with_context(|| format!("create {}", dest.display()))?;
         let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
-        out.write_all(&header)?;
-        sink.copy_to(&mut out)?;
-        out.flush()
+        let mut w = Counted {
+            w: &mut out,
+            p: &o.progress,
+        };
+        w.write_all(&header)?;
+        sink.copy_to(&mut w)?;
+        w.flush()
             .with_context(|| format!("write {}", dest.display()))?;
         Ok((image_len, info))
     })();
@@ -791,13 +829,16 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
 
     let mut b = Builder {
         verbose: o.verbose,
+        progress: o.progress.clone(),
         ..Default::default()
     };
     if let Some(p) = &o.base {
+        o.progress.phase("reading reference");
         let (index, single) = build_base(p)?;
         b.base = Some(index);
         b.base_unnamed = single && !root_is_dir;
     }
+    o.progress.phase("reading");
     let mut entries = Vec::new();
 
     let raw = if root_is_dir {
@@ -826,6 +867,9 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "data".into());
         let (ids, hash, size) = chunk_file(&name, input, &mut b)?;
+        b.nfiles += 1;
+        o.progress.add(size);
+        o.progress.detail("1 file");
         if o.verbose {
             eprintln!(
                 "  + {}  {}  ({} chunk{})",
@@ -947,6 +991,8 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
             crate::human(budget.saturating_mul(2))
         );
     }
+    o.progress.phase_total("compressing", seg_bytes);
+    let done_segs = AtomicUsize::new(0);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
@@ -965,6 +1011,14 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
     // written to the sink and dropped before the next wave starts, so packing
     // never holds the whole archive.
     for (wave_index, wave) in tasks.chunks(threads).enumerate() {
+        let lens: Vec<u64> = wave
+            .iter()
+            .map(|ids| {
+                ids.iter()
+                    .map(|&id| b.chunks[id as usize].len() as u64)
+                    .sum()
+            })
+            .collect();
         let results: Vec<Result<SegmentOut>> = pool.install(|| {
             wave.par_iter()
                 .enumerate()
@@ -1196,6 +1250,10 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
                             }
                         );
                     }
+                    o.progress.add(lens[j]);
+                    let done = done_segs.fetch_add(1, Ordering::Relaxed) + 1;
+                    o.progress
+                        .detail(&format!("{done}/{} segments", tasks.len()));
                     Ok((pick.0 as u8, transform, baseline, stored as u32, pick.1))
                 })
                 .collect()
@@ -1228,6 +1286,7 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
         }
     }
 
+    o.progress.phase("building manifest");
     let mut from_base_bytes = 0u64;
     let mut diffed_bytes = 0u64;
     let mut chunks: Vec<Chunk> = Vec::with_capacity(n);
@@ -1322,10 +1381,10 @@ pub fn unpack_file(
     base: Option<&Path>,
     verbose: bool,
     jobs: Option<usize>,
+    progress: &Progress,
 ) -> Result<UnpackInfo> {
-    let t0 = Instant::now();
     let (m, blobs) = open_image(path)?;
-    unpack_blobs(blobs, m, dest, base, verbose, jobs, t0)
+    unpack_blobs(blobs, m, dest, base, verbose, jobs, progress)
 }
 
 fn unpack_blobs(
@@ -1335,9 +1394,20 @@ fn unpack_blobs(
     base: Option<&Path>,
     verbose: bool,
     jobs: Option<usize>,
-    t0: Instant,
+    progress: &Progress,
 ) -> Result<UnpackInfo> {
+    let t0 = Instant::now();
+    if m.base.is_some() {
+        progress.phase("reading reference");
+    }
     let base = open_base(&m, base)?;
+    let total: u64 = m
+        .entries
+        .iter()
+        .filter(|e| e.kind != KIND_DIR)
+        .map(|e| e.size)
+        .sum();
+    progress.phase_total("restoring", total);
     // Decode the data before creating anything, so a corrupt archive never
     // leaves a half-written tree behind.
     let mut cache = ChunkCache::new(blobs, &m, base, verbose, jobs)?;
@@ -1370,6 +1440,7 @@ fn unpack_blobs(
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        progress.detail(&e.name);
         let mut hasher = blake3::Hasher::new();
 
         match e.kind {
@@ -1387,6 +1458,7 @@ fn unpack_blobs(
                         hasher.update(c);
                         w.write_all(c)?;
                         raw += c.len() as u64;
+                        progress.add(c.len() as u64);
                     }
                 }
                 w.flush()?;
@@ -1411,6 +1483,7 @@ fn unpack_blobs(
                 #[cfg(not(unix))]
                 bail!("symlinks are only supported on unix in this build");
                 raw += e.size;
+                progress.add(e.size);
             }
             _ => bail!("unknown entry kind {}", e.kind),
         }
@@ -1440,9 +1513,10 @@ pub fn verify(
     base: Option<&Path>,
     verbose: bool,
     jobs: Option<usize>,
+    progress: &Progress,
 ) -> Result<u64> {
     let (m, data) = split(image)?;
-    verify_blobs(Blobs::Memory { data }, m, base, verbose, jobs)
+    verify_blobs(Blobs::Memory { data }, m, base, verbose, jobs, progress)
 }
 
 /// Verify an archive file, reading only its manifest and segments.
@@ -1451,9 +1525,10 @@ pub fn verify_file(
     base: Option<&Path>,
     verbose: bool,
     jobs: Option<usize>,
+    progress: &Progress,
 ) -> Result<u64> {
     let (m, blobs) = open_image(path)?;
-    verify_blobs(blobs, m, base, verbose, jobs)
+    verify_blobs(blobs, m, base, verbose, jobs, progress)
 }
 
 fn verify_blobs(
@@ -1462,18 +1537,31 @@ fn verify_blobs(
     base: Option<&Path>,
     verbose: bool,
     jobs: Option<usize>,
+    progress: &Progress,
 ) -> Result<u64> {
+    if m.base.is_some() {
+        progress.phase("reading reference");
+    }
     let base = open_base(&m, base)?;
+    let total: u64 = m
+        .entries
+        .iter()
+        .filter(|e| e.kind == KIND_FILE)
+        .map(|e| e.size)
+        .sum();
+    progress.phase_total("verifying", total);
     let mut cache = ChunkCache::new(blobs, &m, base, verbose, jobs)?;
     let mut raw = 0u64;
     for e in m.entries.iter().filter(|e| e.kind == KIND_FILE) {
         let mut hasher = blake3::Hasher::new();
+        progress.detail(&e.name);
         for (a, b) in cache.batches(&e.chunks) {
             cache.prepare(&e.chunks[a..b])?;
             for &id in &e.chunks[a..b] {
                 let c = cache.get(id)?;
                 hasher.update(c);
                 raw += c.len() as u64;
+                progress.add(c.len() as u64);
             }
         }
         if hash8_of(hasher) != e.hash {
@@ -2046,7 +2134,7 @@ mod tests {
         );
 
         let out = dir.join("restored");
-        unpack_file(&dest, &out, None, false, Some(2)).unwrap();
+        unpack_file(&dest, &out, None, false, Some(2), &Progress::off()).unwrap();
         assert_eq!(fs::read(out.join("a.csv")).unwrap(), text);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2067,7 +2155,7 @@ mod tests {
         b.extend_from_slice(&(1u32 << 30).to_le_bytes());
         fs::write(&p, &b).unwrap();
         assert!(manifest(&p).is_err());
-        assert!(verify_file(&p, None, false, None).is_err());
+        assert!(verify_file(&p, None, false, None, &Progress::off()).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2088,8 +2176,18 @@ mod tests {
         pack_file(&src, &opts, &dest).unwrap();
         let full = fs::read(&dest).unwrap();
         fs::write(&dest, &full[..full.len() / 2]).unwrap();
-        assert!(verify_file(&dest, None, false, Some(1)).is_err());
-        assert!(unpack_file(&dest, &dir.join("restored"), None, false, Some(1)).is_err());
+        assert!(verify_file(&dest, None, false, Some(1), &Progress::off()).is_err());
+        assert!(
+            unpack_file(
+                &dest,
+                &dir.join("restored"),
+                None,
+                false,
+                Some(1),
+                &Progress::off()
+            )
+            .is_err()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
