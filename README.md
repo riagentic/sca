@@ -82,10 +82,12 @@ being worked on, bytes done and percentage:
 ⠹ compressing  3/17 segments  24.13 MiB / 87.02 MiB (27%)  4.2s
 ```
 
-It is redrawn in place and never scrolls your output away, and the spinner
-keeps moving even while one long segment is being compressed. `-q` hides it,
-`-v` replaces it with per-file lines, and piped output (scripts, CI) is never
-animated.
+It is redrawn in place and never scrolls your output away. A percentage only
+appears once there is real progress to report: until the first unit of a
+phase finishes, the line shows the size of the work instead of a fake 0%,
+and the spinner and clock keep moving while one long segment compresses.
+`-q` hides it, `-v` replaces it with per-file lines, and piped output
+(scripts, CI) is never animated.
 
 ### Differential mode
 

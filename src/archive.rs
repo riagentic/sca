@@ -435,6 +435,8 @@ fn chunk_file(rel: &str, path: &Path, b: &mut Builder) -> Result<(Vec<u32>, [u8;
     let mut ids = Vec::new();
     let total = stream_chunks(path, &mut hasher, |off, bytes| {
         ids.push(b.add(rel, path, off, bytes));
+        // Bytes read, not bytes stored: duplicates still cross the disk.
+        b.progress.add(bytes.len() as u64);
         Ok(())
     })?;
     Ok((ids, hash8_of(hasher), total))
@@ -489,7 +491,6 @@ fn walk(dir: &Path, prefix: &str, b: &mut Builder, entries: &mut Vec<Entry>) -> 
         } else {
             let (ids, hash, size) = chunk_file(&rel, &path, b)?;
             b.nfiles += 1;
-            b.progress.add(size);
             b.progress.detail(&format!(
                 "{} {}",
                 b.nfiles,
@@ -589,11 +590,16 @@ fn base_files(root: &Path) -> Result<Vec<(String, PathBuf)>> {
 /// Build the reference index. Also reports whether the reference is a single
 /// file, whose name then does not have to match the input's: there is only one
 /// candidate to diff against.
-fn build_base(root: &Path) -> Result<(BaseIndex, bool)> {
+fn build_base(root: &Path, progress: &Progress) -> Result<(BaseIndex, bool)> {
     let files = base_files(root)?;
     let mut hasher = blake3::Hasher::new();
     let mut map = HashMap::new();
     for (i, (rel, path)) in files.iter().enumerate() {
+        progress.detail(&format!(
+            "{} file{}",
+            i + 1,
+            if files.len() == 1 { "" } else { "s" }
+        ));
         hasher.update(rel.as_bytes());
         hasher.update(&[0u8]);
         let mut content = blake3::Hasher::new();
@@ -604,6 +610,7 @@ fn build_base(root: &Path) -> Result<(BaseIndex, bool)> {
                 *blake3::hash(bytes).as_bytes(),
                 (i as u32, off, bytes.len() as u32),
             );
+            progress.add(bytes.len() as u64);
             Ok(())
         })?;
     }
@@ -631,16 +638,22 @@ fn build_base(root: &Path) -> Result<(BaseIndex, bool)> {
 
 /// Open the reference tree and identify it in one pass: the hash names the
 /// base, and the paths are needed again for every base chunk read.
-fn base_reader(root: &Path) -> Result<(Vec<PathBuf>, [u8; 32])> {
+fn base_reader(root: &Path, progress: &Progress) -> Result<(Vec<PathBuf>, [u8; 32])> {
     let files = base_files(root)?;
     let mut hasher = blake3::Hasher::new();
-    for (rel, path) in &files {
+    for (i, (rel, path)) in files.iter().enumerate() {
+        progress.detail(&format!(
+            "{} file{}",
+            i + 1,
+            if files.len() == 1 { "" } else { "s" }
+        ));
         hasher.update(rel.as_bytes());
         hasher.update(&[0u8]);
         let mut content = blake3::Hasher::new();
         stream_chunks(path, &mut content, |_, bytes| {
             hasher.update(&(bytes.len() as u64).to_le_bytes());
             hasher.update(bytes);
+            progress.add(bytes.len() as u64);
             Ok(())
         })?;
     }
@@ -834,7 +847,7 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
     };
     if let Some(p) = &o.base {
         o.progress.phase("reading reference");
-        let (index, single) = build_base(p)?;
+        let (index, single) = build_base(p, &o.progress)?;
         b.base = Some(index);
         b.base_unnamed = single && !root_is_dir;
     }
@@ -866,9 +879,11 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "data".into());
+        // One file's size is known up front, so `reading` shows a real
+        // percentage; chunk_file counts every chunk as it crosses the disk.
+        o.progress.phase_total("reading", md.len());
         let (ids, hash, size) = chunk_file(&name, input, &mut b)?;
         b.nfiles += 1;
-        o.progress.add(size);
         o.progress.detail("1 file");
         if o.verbose {
             eprintln!(
@@ -940,26 +955,11 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
         tasks.push(ids);
     }
 
-    // Calibrate on real segments, spread across the archive.
-    let mut chooser = Chooser::new(o.mode, dict.clone());
-    let mut cal = Vec::new();
-    for i in spread(tasks.len(), CALIBRATION_SAMPLES) {
-        let mut all = Vec::new();
-        for &id in &tasks[i] {
-            if let ChunkRec::Seg { src, .. } = b.chunks[id as usize]
-                && let Ok(v) = b.sources[src as usize].bytes()
-            {
-                all.extend_from_slice(&v);
-            }
-        }
-        cal.push(crate::policy::sample(&all));
-    }
-    chooser.calibrate(&cal);
-
-    // Compress segments on every core by default. Two limits keep that safe:
-    // a worker may need ENGINE_MEM, and each task holds its segment plus a raw
-    // copy for the baseline. `--jobs` overrides the count, capped at the core
-    // count; the default also respects memory.
+    // How much is being compressed, and how many workers can safely run at
+    // once. Two limits keep max cores safe: a worker may need ENGINE_MEM, and
+    // each task holds its segment plus a raw copy for the baseline. `--jobs`
+    // overrides the count, capped at the core count; the default also respects
+    // memory.
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
@@ -991,7 +991,31 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
             crate::human(budget.saturating_mul(2))
         );
     }
+    // Engine selection is part of compressing, so the line moves into that
+    // phase before calibrating: it must not sit on `reading` while real work
+    // runs. One long segment reports nothing until it finishes, so the size
+    // of the work stands in for a percentage that would sit at 0% for minutes.
     o.progress.phase_total("compressing", seg_bytes);
+    o.progress.detail(&format!(
+        "{} segment{}",
+        tasks.len(),
+        if tasks.len() == 1 { "" } else { "s" }
+    ));
+    // Calibrate on real segments, spread across the archive.
+    let mut chooser = Chooser::new(o.mode, dict.clone());
+    let mut cal = Vec::new();
+    for i in spread(tasks.len(), CALIBRATION_SAMPLES) {
+        let mut all = Vec::new();
+        for &id in &tasks[i] {
+            if let ChunkRec::Seg { src, .. } = b.chunks[id as usize]
+                && let Ok(v) = b.sources[src as usize].bytes()
+            {
+                all.extend_from_slice(&v);
+            }
+        }
+        cal.push(crate::policy::sample(&all));
+    }
+    chooser.calibrate(&cal);
     let done_segs = AtomicUsize::new(0);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -1252,8 +1276,11 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
                     }
                     o.progress.add(lens[j]);
                     let done = done_segs.fetch_add(1, Ordering::Relaxed) + 1;
-                    o.progress
-                        .detail(&format!("{done}/{} segments", tasks.len()));
+                    o.progress.detail(&format!(
+                        "{done}/{} segment{}",
+                        tasks.len(),
+                        if tasks.len() == 1 { "" } else { "s" }
+                    ));
                     Ok((pick.0 as u8, transform, baseline, stored as u32, pick.1))
                 })
                 .collect()
@@ -1400,7 +1427,7 @@ fn unpack_blobs(
     if m.base.is_some() {
         progress.phase("reading reference");
     }
-    let base = open_base(&m, base)?;
+    let base = open_base(&m, base, progress)?;
     let total: u64 = m
         .entries
         .iter()
@@ -1542,7 +1569,7 @@ fn verify_blobs(
     if m.base.is_some() {
         progress.phase("reading reference");
     }
-    let base = open_base(&m, base)?;
+    let base = open_base(&m, base, progress)?;
     let total: u64 = m
         .entries
         .iter()
@@ -1572,14 +1599,18 @@ fn verify_blobs(
 }
 
 /// Check the reference against the hash recorded in the archive.
-fn open_base(m: &Manifest, given: Option<&Path>) -> Result<Option<BaseReader>> {
+fn open_base(
+    m: &Manifest,
+    given: Option<&Path>,
+    progress: &Progress,
+) -> Result<Option<BaseReader>> {
     let Some((name, want)) = &m.base else {
         return Ok(None);
     };
     let Some(root) = given else {
         bail!("this archive is a delta against \"{name}\"; pass --delta <reference>");
     };
-    let (files, got) = base_reader(root)?;
+    let (files, got) = base_reader(root, progress)?;
     if got != *want {
         bail!(
             "reference \"{}\" does not match the archive (content hash differs)",

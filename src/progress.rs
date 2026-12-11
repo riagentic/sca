@@ -206,14 +206,20 @@ fn render(s: &State) -> String {
         out.push_str("  ");
         out.push_str(&s.detail);
     }
-    if let Some(pct) = (100 * s.done).checked_div(s.total).map(|p| p.min(100)) {
+    if s.done == 0 {
+        // Nothing has finished yet: the size of the work, never a fake 0%.
+        // A long single segment keeps the spinner and clock moving on this.
+        if s.total > 0 {
+            out.push_str(&format!("  {}", crate::human(s.total)));
+        }
+    } else if let Some(pct) = (100 * s.done).checked_div(s.total).map(|p| p.min(100)) {
         out.push_str(&format!(
             "  {} / {} ({}%)",
             crate::human(s.done),
             crate::human(s.total),
             pct
         ));
-    } else if s.done > 0 {
+    } else {
         out.push_str(&format!("  {}", crate::human(s.done)));
     }
     out.push_str(&format!("  {:.1}s", s.started.elapsed().as_secs_f64()));
@@ -302,6 +308,16 @@ mod tests {
         assert!(line.contains("24.00 MiB / 87.00 MiB"));
         assert!(line.contains("(27%)")); // floor: never overstate progress
         assert!(line.ends_with('s'));
+    }
+
+    #[test]
+    fn render_before_any_work_shows_work_size_not_zero_percent() {
+        let mut s = state();
+        s.done = 0;
+        let line = render(&s);
+        assert!(line.contains("87.00 MiB"));
+        assert!(!line.contains('%'));
+        assert!(!line.contains("(0%)"));
     }
 
     #[test]
