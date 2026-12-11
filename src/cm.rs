@@ -1,6 +1,6 @@
 //! `sca-cm`: a compact context-mixing engine.
 //!
-//! Seven byte-level context models (orders 0..12) plus a match model feed a
+//! Eight byte-level context models (orders 0–6 and 12) plus a match model feed a
 //! logistic mixer, which feeds an adaptive probability map. The bit is coded
 //! with a 12-bit binary arithmetic coder.
 //!
@@ -20,18 +20,18 @@ const MTBITS: usize = 20;
 const MTAB: usize = 1 << MTBITS;
 
 /// 12-bit probability scale.
-const P_SCALE: i32 = 1 << 12;
+pub(crate) const P_SCALE: i32 = 1 << 12;
 
 // ---------------------------------------------------------------- coding
 
-struct Encoder {
+pub(crate) struct Encoder {
     x1: u32,
     x2: u32,
     out: Vec<u8>,
 }
 
 impl Encoder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             x1: 0,
             x2: 0xffff_ffff,
@@ -39,7 +39,7 @@ impl Encoder {
         }
     }
 
-    fn encode(&mut self, bit: u8, p: i32) {
+    pub(crate) fn encode(&mut self, bit: u8, p: i32) {
         let range = self.x2 - self.x1;
         let p = p.clamp(1, 4095) as u32;
         let xmid = self.x1 + ((range >> 12) * p) + (((range & 0xfff) * p) >> 12);
@@ -55,7 +55,7 @@ impl Encoder {
         }
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    pub(crate) fn finish(mut self) -> Vec<u8> {
         for _ in 0..4 {
             self.out.push((self.x1 >> 24) as u8);
             self.x1 <<= 8;
@@ -64,7 +64,7 @@ impl Encoder {
     }
 }
 
-struct Decoder<'a> {
+pub(crate) struct Decoder<'a> {
     x1: u32,
     x2: u32,
     x: u32,
@@ -73,7 +73,7 @@ struct Decoder<'a> {
 }
 
 impl<'a> Decoder<'a> {
-    fn new(inp: &'a [u8]) -> Self {
+    pub(crate) fn new(inp: &'a [u8]) -> Self {
         let mut d = Self {
             x1: 0,
             x2: 0xffff_ffff,
@@ -93,7 +93,7 @@ impl<'a> Decoder<'a> {
         b
     }
 
-    fn decode(&mut self, p: i32) -> u8 {
+    pub(crate) fn decode(&mut self, p: i32) -> u8 {
         let range = self.x2 - self.x1;
         let p = p.clamp(1, 4095) as u32;
         let xmid = self.x1 + ((range >> 12) * p) + (((range & 0xfff) * p) >> 12);
@@ -117,7 +117,7 @@ impl<'a> Decoder<'a> {
 
 /// p = sigmoid(d): d in -2047..2047 maps to 1..4095.
 /// Integer-only, interpolated over 33 anchors, so it is identical everywhere.
-fn squash(d: i32) -> i32 {
+pub(crate) fn squash(d: i32) -> i32 {
     const T: [i32; 33] = [
         1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994,
         3348, 3607, 3785, 3901, 3975, 4024, 4050, 4068, 4079, 4085, 4089, 4092, 4093, 4094,
@@ -134,7 +134,7 @@ fn squash(d: i32) -> i32 {
     (T[i] * (128 - w) + T[i + 1] * w + 64) >> 7
 }
 
-fn build_stretch() -> Vec<i16> {
+pub(crate) fn build_stretch() -> Vec<i16> {
     let mut t = vec![0i16; 4096];
     let mut pi = 0usize;
     let mut x = -2047;
@@ -336,7 +336,7 @@ impl Cm {
     }
 }
 
-fn hash_order(hist: u64, k: usize) -> u32 {
+pub(crate) fn hash_order(hist: u64, k: usize) -> u32 {
     if k == 0 {
         return 0x1234_5678;
     }
@@ -352,7 +352,7 @@ fn hash_order(hist: u64, k: usize) -> u32 {
     h ^ (h >> 13)
 }
 
-fn hash6(b: &[u8]) -> usize {
+pub(crate) fn hash6(b: &[u8]) -> usize {
     let mut h = 0x811c_9dc5u32;
     for &x in b {
         h = (h ^ x as u32).wrapping_mul(0x0100_0193);

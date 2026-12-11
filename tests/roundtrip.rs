@@ -468,3 +468,21 @@ fn piped_output_carries_no_progress_escapes() {
         "progress leaked into piped stderr: {err:?}"
     );
 }
+
+/// An archive written by v0.9.1 (engine 6, `cm`) must stay decodable forever:
+/// the golden pair in tests/golden/ is the contract. The .sca was packed by
+/// the v0.9.1 release binary; the .txt is its exact content.
+#[test]
+fn v0_9_1_cm_archive_still_decodes() {
+    let t = Temp::new("golden");
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    fs::copy(golden.join("v0.9.1-cm.sca"), t.path().join("v0.9.1-cm.sca")).unwrap();
+    ok(sca(&[
+        "-q",
+        t.path().join("v0.9.1-cm.sca").to_str().unwrap(),
+    ]));
+    let want = fs::read(golden.join("v0.9.1-cm.txt")).unwrap();
+    // Decode restores <archive path> minus ".sca".
+    let got = fs::read(t.path().join("v0.9.1-cm")).unwrap();
+    assert_eq!(got, want);
+}

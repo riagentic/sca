@@ -1226,7 +1226,10 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
                         }
                     } else if !exact
                         && o.mode != Mode::Time
-                        && matches!(pick.0, Engine::Xz | Engine::Brotli | Engine::Cm)
+                        && matches!(
+                            pick.0,
+                            Engine::Xz | Engine::Brotli | Engine::Cm | Engine::Cm2
+                        )
                     {
                         // Above the measured-baseline size the estimate can
                         // be close but not exact. When it says zstd-19 could

@@ -10,6 +10,7 @@
 mod archive;
 mod chunk;
 mod cm;
+mod cm2;
 mod container;
 mod delta;
 mod engines;

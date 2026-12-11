@@ -1,0 +1,542 @@
+{"id": 275606, "ts": "2026-04-17T00:00:00Z", "level": "warn", "service": "worker", "action": "sync", "latency_ms": 147.91, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 657592, "ts": "2026-04-15T00:00:00Z", "level": "error", "service": "api", "action": "sync", "latency_ms": 243.16, "ok": false, "meta": {"region": "eu-2", "replica": 1}}
+2026-05-12,trace,worker,262.46,true,10661
+id=344411 ts=2026-03-25 level=error service=auth action=flush latency_ms=294.55 ok=true
+{"id": 844612, "ts": "2026-06-23T00:00:00Z", "level": "debug", "service": "db", "action": "sync", "latency_ms": 134.10, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 573583, "ts": "2026-03-24T00:00:00Z", "level": "info", "service": "auth", "action": "reindex", "latency_ms": 10.25, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+2026-11-24,debug,api,64.95,true,56571
+id=642481 ts=2026-09-20 level=warn service=worker action=sync latency_ms=457.45 ok=true
+{"id": 611776, "ts": "2026-09-13T00:00:00Z", "level": "info", "service": "db", "action": "flush", "latency_ms": 460.84, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 890752, "ts": "2026-08-08T00:00:00Z", "level": "warn", "service": "gateway", "action": "sync", "latency_ms": 496.64, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-12-28,trace,auth,27.78,true,59040
+id=163306 ts=2026-11-18 level=debug service=api action=poll latency_ms=393.70 ok=true
+{"id": 880684, "ts": "2026-10-03T00:00:00Z", "level": "error", "service": "gateway", "action": "flush", "latency_ms": 469.27, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 684798, "ts": "2026-09-19T00:00:00Z", "level": "warn", "service": "api", "action": "reindex", "latency_ms": 157.23, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-12-06,debug,indexer,1.48,true,17904
+id=267988 ts=2026-01-05 level=trace service=api action=reindex latency_ms=455.49 ok=true
+{"id": 360697, "ts": "2026-09-01T00:00:00Z", "level": "warn", "service": "auth", "action": "flush", "latency_ms": 342.92, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 720248, "ts": "2026-05-01T00:00:00Z", "level": "error", "service": "cache", "action": "poll", "latency_ms": 348.12, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+2026-07-16,debug,api,189.73,true,93541
+id=469203 ts=2026-04-10 level=warn service=worker action=reindex latency_ms=313.35 ok=true
+{"id": 46099, "ts": "2026-07-04T00:00:00Z", "level": "info", "service": "worker", "action": "compact", "latency_ms": 480.03, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 190672, "ts": "2026-06-02T00:00:00Z", "level": "error", "service": "worker", "action": "poll", "latency_ms": 169.44, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-02-07,debug,gateway,379.55,false,37644
+id=547819 ts=2026-12-02 level=trace service=cache action=login latency_ms=349.46 ok=false
+{"id": 807505, "ts": "2026-08-27T00:00:00Z", "level": "debug", "service": "indexer", "action": "poll", "latency_ms": 212.69, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 320601, "ts": "2026-03-21T00:00:00Z", "level": "error", "service": "db", "action": "logout", "latency_ms": 303.40, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+2026-11-22,debug,api,2.52,true,64171
+id=322618 ts=2026-01-17 level=error service=indexer action=compact latency_ms=492.21 ok=true
+{"id": 509373, "ts": "2026-06-13T00:00:00Z", "level": "info", "service": "worker", "action": "login", "latency_ms": 330.11, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 609604, "ts": "2026-09-20T00:00:00Z", "level": "warn", "service": "cache", "action": "login", "latency_ms": 107.26, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+2026-05-19,trace,indexer,182.42,true,49965
+id=3412 ts=2026-09-03 level=debug service=worker action=reindex latency_ms=402.87 ok=true
+{"id": 875847, "ts": "2026-03-14T00:00:00Z", "level": "debug", "service": "api", "action": "poll", "latency_ms": 221.66, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 518434, "ts": "2026-12-02T00:00:00Z", "level": "error", "service": "gateway", "action": "flush", "latency_ms": 92.61, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-06-26,error,db,160.37,true,26974
+id=396651 ts=2026-12-14 level=warn service=db action=logout latency_ms=39.42 ok=true
+{"id": 623383, "ts": "2026-08-27T00:00:00Z", "level": "error", "service": "gateway", "action": "logout", "latency_ms": 360.21, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 757603, "ts": "2026-06-01T00:00:00Z", "level": "error", "service": "db", "action": "flush", "latency_ms": 483.10, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-10-28,warn,cache,91.51,true,57606
+id=580688 ts=2026-05-21 level=info service=db action=compact latency_ms=172.40 ok=false
+{"id": 150686, "ts": "2026-12-22T00:00:00Z", "level": "debug", "service": "auth", "action": "compact", "latency_ms": 263.27, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 550967, "ts": "2026-06-11T00:00:00Z", "level": "info", "service": "indexer", "action": "poll", "latency_ms": 447.00, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-05-19,error,auth,442.15,true,51060
+id=465366 ts=2026-12-11 level=debug service=worker action=poll latency_ms=439.81 ok=true
+{"id": 991176, "ts": "2026-07-25T00:00:00Z", "level": "debug", "service": "auth", "action": "flush", "latency_ms": 33.26, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 619695, "ts": "2026-04-05T00:00:00Z", "level": "info", "service": "worker", "action": "reindex", "latency_ms": 356.10, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-06-22,debug,indexer,394.23,true,13384
+id=504709 ts=2026-04-02 level=trace service=gateway action=flush latency_ms=10.28 ok=true
+{"id": 567761, "ts": "2026-07-27T00:00:00Z", "level": "debug", "service": "auth", "action": "flush", "latency_ms": 499.47, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 93119, "ts": "2026-05-04T00:00:00Z", "level": "debug", "service": "worker", "action": "logout", "latency_ms": 222.82, "ok": false, "meta": {"region": "eu-2", "replica": 1}}
+2026-11-06,warn,gateway,228.02,true,80837
+id=158259 ts=2026-01-24 level=warn service=auth action=poll latency_ms=225.74 ok=true
+{"id": 160176, "ts": "2026-08-04T00:00:00Z", "level": "info", "service": "gateway", "action": "flush", "latency_ms": 267.45, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 171688, "ts": "2026-06-21T00:00:00Z", "level": "debug", "service": "auth", "action": "logout", "latency_ms": 99.35, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-10-03,info,auth,443.25,true,24474
+id=484927 ts=2026-09-10 level=warn service=auth action=logout latency_ms=162.66 ok=true
+{"id": 838247, "ts": "2026-02-13T00:00:00Z", "level": "debug", "service": "auth", "action": "login", "latency_ms": 317.20, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 241785, "ts": "2026-09-03T00:00:00Z", "level": "warn", "service": "cache", "action": "compact", "latency_ms": 136.53, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+2026-11-02,debug,indexer,355.03,true,83189
+id=950753 ts=2026-02-19 level=error service=api action=flush latency_ms=143.84 ok=true
+{"id": 160372, "ts": "2026-10-02T00:00:00Z", "level": "debug", "service": "db", "action": "logout", "latency_ms": 238.06, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 855689, "ts": "2026-03-28T00:00:00Z", "level": "info", "service": "gateway", "action": "flush", "latency_ms": 304.98, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-03-13,error,worker,7.67,true,35659
+id=754001 ts=2026-07-08 level=error service=auth action=compact latency_ms=91.93 ok=true
+{"id": 392595, "ts": "2026-09-17T00:00:00Z", "level": "debug", "service": "worker", "action": "flush", "latency_ms": 28.71, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+{"id": 545142, "ts": "2026-01-18T00:00:00Z", "level": "info", "service": "gateway", "action": "flush", "latency_ms": 140.99, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-08-24,info,auth,326.74,true,93112
+id=426534 ts=2026-08-06 level=debug service=worker action=reindex latency_ms=34.93 ok=true
+{"id": 818301, "ts": "2026-07-09T00:00:00Z", "level": "warn", "service": "worker", "action": "compact", "latency_ms": 89.27, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 665523, "ts": "2026-03-02T00:00:00Z", "level": "info", "service": "gateway", "action": "compact", "latency_ms": 256.41, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-01-17,info,api,237.06,true,44599
+id=30667 ts=2026-02-14 level=trace service=worker action=login latency_ms=431.27 ok=true
+{"id": 911818, "ts": "2026-11-26T00:00:00Z", "level": "error", "service": "gateway", "action": "poll", "latency_ms": 240.99, "ok": false, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 541720, "ts": "2026-05-06T00:00:00Z", "level": "warn", "service": "auth", "action": "reindex", "latency_ms": 445.53, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-06-11,error,auth,26.27,true,53957
+id=558476 ts=2026-07-01 level=info service=auth action=poll latency_ms=447.23 ok=true
+{"id": 45113, "ts": "2026-06-17T00:00:00Z", "level": "debug", "service": "gateway", "action": "logout", "latency_ms": 55.68, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 533329, "ts": "2026-10-28T00:00:00Z", "level": "debug", "service": "cache", "action": "sync", "latency_ms": 36.92, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+2026-11-03,info,indexer,8.20,true,68456
+id=425778 ts=2026-12-26 level=warn service=api action=reindex latency_ms=277.23 ok=true
+{"id": 585652, "ts": "2026-12-01T00:00:00Z", "level": "error", "service": "indexer", "action": "sync", "latency_ms": 491.39, "ok": false, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 234996, "ts": "2026-05-20T00:00:00Z", "level": "info", "service": "db", "action": "login", "latency_ms": 11.59, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-11-27,warn,indexer,118.15,true,83242
+id=671999 ts=2026-12-02 level=error service=cache action=logout latency_ms=213.61 ok=true
+{"id": 622741, "ts": "2026-07-12T00:00:00Z", "level": "error", "service": "cache", "action": "login", "latency_ms": 322.35, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 772141, "ts": "2026-02-17T00:00:00Z", "level": "error", "service": "worker", "action": "login", "latency_ms": 76.19, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-07-08,error,db,19.58,true,59461
+id=552500 ts=2026-03-22 level=info service=cache action=logout latency_ms=234.40 ok=true
+{"id": 103572, "ts": "2026-07-02T00:00:00Z", "level": "info", "service": "api", "action": "login", "latency_ms": 107.26, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 677618, "ts": "2026-06-03T00:00:00Z", "level": "info", "service": "api", "action": "logout", "latency_ms": 345.22, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+2026-01-22,error,cache,210.11,true,29477
+id=380888 ts=2026-05-10 level=debug service=auth action=flush latency_ms=486.89 ok=true
+{"id": 68064, "ts": "2026-07-25T00:00:00Z", "level": "info", "service": "auth", "action": "flush", "latency_ms": 388.40, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+{"id": 784800, "ts": "2026-09-17T00:00:00Z", "level": "info", "service": "worker", "action": "compact", "latency_ms": 344.69, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-10-03,warn,cache,309.51,true,59362
+id=913231 ts=2026-04-03 level=trace service=gateway action=flush latency_ms=231.42 ok=true
+{"id": 9849, "ts": "2026-09-04T00:00:00Z", "level": "warn", "service": "api", "action": "flush", "latency_ms": 465.30, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 116833, "ts": "2026-07-21T00:00:00Z", "level": "debug", "service": "db", "action": "compact", "latency_ms": 452.58, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-12-19,error,auth,26.78,true,80161
+id=375547 ts=2026-02-14 level=debug service=gateway action=logout latency_ms=295.62 ok=true
+{"id": 297684, "ts": "2026-01-15T00:00:00Z", "level": "warn", "service": "api", "action": "poll", "latency_ms": 212.84, "ok": false, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 763344, "ts": "2026-09-21T00:00:00Z", "level": "debug", "service": "api", "action": "logout", "latency_ms": 313.47, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-07-27,debug,indexer,489.71,true,58082
+id=545777 ts=2026-10-14 level=debug service=db action=reindex latency_ms=390.89 ok=true
+{"id": 874143, "ts": "2026-09-11T00:00:00Z", "level": "warn", "service": "api", "action": "poll", "latency_ms": 463.28, "ok": false, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 227391, "ts": "2026-12-27T00:00:00Z", "level": "warn", "service": "api", "action": "compact", "latency_ms": 278.77, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-02-01,info,db,26.67,true,92495
+id=266818 ts=2026-03-19 level=debug service=cache action=logout latency_ms=381.38 ok=true
+{"id": 757222, "ts": "2026-04-22T00:00:00Z", "level": "debug", "service": "indexer", "action": "login", "latency_ms": 39.86, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 502563, "ts": "2026-09-08T00:00:00Z", "level": "debug", "service": "gateway", "action": "compact", "latency_ms": 296.26, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-07-01,trace,api,299.54,true,34730
+id=24867 ts=2026-02-01 level=warn service=worker action=flush latency_ms=78.53 ok=false
+{"id": 156835, "ts": "2026-04-10T00:00:00Z", "level": "info", "service": "cache", "action": "sync", "latency_ms": 3.06, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 803581, "ts": "2026-03-10T00:00:00Z", "level": "info", "service": "indexer", "action": "reindex", "latency_ms": 111.88, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-07-16,error,api,485.55,true,94296
+id=278106 ts=2026-11-16 level=error service=db action=logout latency_ms=494.73 ok=true
+{"id": 859940, "ts": "2026-01-11T00:00:00Z", "level": "warn", "service": "db", "action": "poll", "latency_ms": 336.09, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 272635, "ts": "2026-07-22T00:00:00Z", "level": "error", "service": "gateway", "action": "sync", "latency_ms": 194.94, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-02-02,error,api,150.29,true,52856
+id=964173 ts=2026-02-27 level=trace service=api action=flush latency_ms=373.37 ok=true
+{"id": 328920, "ts": "2026-09-15T00:00:00Z", "level": "info", "service": "cache", "action": "logout", "latency_ms": 77.58, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 231845, "ts": "2026-03-24T00:00:00Z", "level": "warn", "service": "api", "action": "compact", "latency_ms": 247.04, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-03-16,warn,worker,74.11,true,25973
+id=503271 ts=2026-10-15 level=trace service=db action=logout latency_ms=115.08 ok=true
+{"id": 116094, "ts": "2026-03-06T00:00:00Z", "level": "info", "service": "db", "action": "compact", "latency_ms": 320.30, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 195006, "ts": "2026-02-23T00:00:00Z", "level": "error", "service": "worker", "action": "sync", "latency_ms": 481.50, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+2026-01-04,warn,db,421.26,true,17239
+id=553559 ts=2026-08-06 level=error service=cache action=login latency_ms=95.73 ok=true
+{"id": 65570, "ts": "2026-07-01T00:00:00Z", "level": "debug", "service": "indexer", "action": "flush", "latency_ms": 151.68, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 312827, "ts": "2026-03-15T00:00:00Z", "level": "debug", "service": "gateway", "action": "compact", "latency_ms": 190.11, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+2026-01-06,trace,auth,407.11,true,50356
+id=158468 ts=2026-05-03 level=debug service=auth action=logout latency_ms=491.45 ok=true
+{"id": 874443, "ts": "2026-12-01T00:00:00Z", "level": "info", "service": "cache", "action": "flush", "latency_ms": 198.50, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 352607, "ts": "2026-06-28T00:00:00Z", "level": "error", "service": "cache", "action": "compact", "latency_ms": 299.25, "ok": false, "meta": {"region": "eu-2", "replica": 2}}
+2026-03-25,debug,auth,339.11,true,13480
+id=17439 ts=2026-08-08 level=debug service=db action=poll latency_ms=249.80 ok=true
+{"id": 290171, "ts": "2026-09-10T00:00:00Z", "level": "error", "service": "db", "action": "compact", "latency_ms": 261.10, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+{"id": 7238, "ts": "2026-10-14T00:00:00Z", "level": "info", "service": "cache", "action": "logout", "latency_ms": 33.50, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-11-11,trace,api,92.12,true,70632
+id=383247 ts=2026-10-01 level=trace service=cache action=login latency_ms=73.98 ok=true
+{"id": 444387, "ts": "2026-11-20T00:00:00Z", "level": "error", "service": "db", "action": "login", "latency_ms": 441.80, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 504951, "ts": "2026-10-28T00:00:00Z", "level": "debug", "service": "db", "action": "reindex", "latency_ms": 253.96, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-08-01,debug,gateway,451.31,false,30596
+id=503148 ts=2026-10-21 level=warn service=cache action=compact latency_ms=339.74 ok=true
+{"id": 664886, "ts": "2026-10-17T00:00:00Z", "level": "debug", "service": "api", "action": "login", "latency_ms": 225.92, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 11091, "ts": "2026-12-02T00:00:00Z", "level": "error", "service": "cache", "action": "compact", "latency_ms": 460.34, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+2026-04-01,warn,worker,463.67,true,14050
+id=758156 ts=2026-10-24 level=warn service=worker action=login latency_ms=214.05 ok=true
+{"id": 639735, "ts": "2026-04-07T00:00:00Z", "level": "warn", "service": "worker", "action": "flush", "latency_ms": 216.20, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 786130, "ts": "2026-02-01T00:00:00Z", "level": "info", "service": "cache", "action": "reindex", "latency_ms": 415.42, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-02-23,trace,cache,388.20,true,21
+id=728044 ts=2026-08-21 level=debug service=worker action=flush latency_ms=137.66 ok=true
+{"id": 209503, "ts": "2026-11-14T00:00:00Z", "level": "debug", "service": "auth", "action": "logout", "latency_ms": 68.06, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 785406, "ts": "2026-02-09T00:00:00Z", "level": "warn", "service": "worker", "action": "logout", "latency_ms": 390.44, "ok": false, "meta": {"region": "eu-2", "replica": 2}}
+2026-08-11,debug,worker,346.97,true,29227
+id=724669 ts=2026-10-12 level=error service=worker action=poll latency_ms=270.94 ok=true
+{"id": 306138, "ts": "2026-03-03T00:00:00Z", "level": "warn", "service": "api", "action": "compact", "latency_ms": 312.32, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 620891, "ts": "2026-09-21T00:00:00Z", "level": "error", "service": "gateway", "action": "sync", "latency_ms": 288.31, "ok": false, "meta": {"region": "eu-2", "replica": 3}}
+2026-06-24,info,api,289.07,true,21217
+id=998124 ts=2026-10-18 level=warn service=gateway action=login latency_ms=244.73 ok=true
+{"id": 312810, "ts": "2026-01-05T00:00:00Z", "level": "warn", "service": "db", "action": "compact", "latency_ms": 382.61, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 455860, "ts": "2026-03-03T00:00:00Z", "level": "error", "service": "auth", "action": "sync", "latency_ms": 417.80, "ok": false, "meta": {"region": "eu-3", "replica": 2}}
+2026-03-24,info,indexer,474.09,true,78453
+id=999862 ts=2026-07-04 level=trace service=db action=logout latency_ms=331.12 ok=true
+{"id": 291699, "ts": "2026-11-11T00:00:00Z", "level": "debug", "service": "worker", "action": "poll", "latency_ms": 258.30, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 730674, "ts": "2026-06-26T00:00:00Z", "level": "warn", "service": "gateway", "action": "reindex", "latency_ms": 317.73, "ok": false, "meta": {"region": "eu-3", "replica": 1}}
+2026-11-03,info,api,340.57,true,83257
+id=360205 ts=2026-03-05 level=warn service=gateway action=login latency_ms=191.78 ok=true
+{"id": 37543, "ts": "2026-10-01T00:00:00Z", "level": "warn", "service": "indexer", "action": "login", "latency_ms": 60.52, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 724782, "ts": "2026-05-11T00:00:00Z", "level": "error", "service": "indexer", "action": "logout", "latency_ms": 347.78, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+2026-11-15,trace,indexer,1.20,true,90480
+id=849105 ts=2026-06-16 level=debug service=api action=logout latency_ms=148.16 ok=false
+{"id": 728486, "ts": "2026-11-20T00:00:00Z", "level": "error", "service": "gateway", "action": "logout", "latency_ms": 107.67, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 70007, "ts": "2026-01-12T00:00:00Z", "level": "info", "service": "api", "action": "login", "latency_ms": 238.66, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-05-14,info,worker,412.65,true,61260
+id=216624 ts=2026-10-13 level=warn service=worker action=compact latency_ms=52.36 ok=true
+{"id": 931228, "ts": "2026-02-06T00:00:00Z", "level": "debug", "service": "gateway", "action": "compact", "latency_ms": 68.27, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 893152, "ts": "2026-05-17T00:00:00Z", "level": "info", "service": "api", "action": "flush", "latency_ms": 58.47, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-02-26,debug,indexer,69.21,true,60266
+id=150862 ts=2026-08-09 level=trace service=indexer action=login latency_ms=426.87 ok=true
+{"id": 402095, "ts": "2026-08-12T00:00:00Z", "level": "warn", "service": "auth", "action": "logout", "latency_ms": 275.64, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 159650, "ts": "2026-11-21T00:00:00Z", "level": "error", "service": "worker", "action": "reindex", "latency_ms": 472.50, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-11-28,error,worker,196.81,true,75658
+id=456051 ts=2026-02-03 level=debug service=api action=sync latency_ms=335.83 ok=false
+{"id": 361540, "ts": "2026-03-17T00:00:00Z", "level": "warn", "service": "db", "action": "logout", "latency_ms": 184.43, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+{"id": 199938, "ts": "2026-11-10T00:00:00Z", "level": "debug", "service": "indexer", "action": "compact", "latency_ms": 12.64, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-06-25,warn,db,94.07,true,90195
+id=444342 ts=2026-11-01 level=warn service=cache action=logout latency_ms=417.26 ok=true
+{"id": 9924, "ts": "2026-05-10T00:00:00Z", "level": "debug", "service": "api", "action": "sync", "latency_ms": 483.49, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 505800, "ts": "2026-10-23T00:00:00Z", "level": "error", "service": "cache", "action": "poll", "latency_ms": 96.06, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+2026-03-21,trace,gateway,477.11,true,64444
+id=300133 ts=2026-06-05 level=error service=db action=sync latency_ms=45.67 ok=false
+{"id": 644268, "ts": "2026-03-23T00:00:00Z", "level": "error", "service": "api", "action": "poll", "latency_ms": 483.41, "ok": false, "meta": {"region": "eu-3", "replica": 3}}
+{"id": 456366, "ts": "2026-07-21T00:00:00Z", "level": "debug", "service": "worker", "action": "login", "latency_ms": 410.84, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+2026-12-20,error,db,403.62,true,19574
+id=769989 ts=2026-09-23 level=trace service=indexer action=flush latency_ms=441.55 ok=true
+{"id": 996479, "ts": "2026-09-19T00:00:00Z", "level": "debug", "service": "worker", "action": "poll", "latency_ms": 301.60, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 544973, "ts": "2026-10-16T00:00:00Z", "level": "info", "service": "auth", "action": "flush", "latency_ms": 90.09, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-09-01,info,db,280.42,true,75452
+id=788918 ts=2026-04-23 level=error service=api action=reindex latency_ms=235.07 ok=true
+{"id": 878508, "ts": "2026-03-12T00:00:00Z", "level": "error", "service": "auth", "action": "poll", "latency_ms": 137.61, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 574999, "ts": "2026-04-26T00:00:00Z", "level": "info", "service": "gateway", "action": "flush", "latency_ms": 450.08, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+2026-06-12,debug,api,279.89,true,79888
+id=521827 ts=2026-11-21 level=error service=db action=logout latency_ms=499.53 ok=true
+{"id": 53644, "ts": "2026-05-28T00:00:00Z", "level": "info", "service": "api", "action": "sync", "latency_ms": 58.10, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 109821, "ts": "2026-10-20T00:00:00Z", "level": "error", "service": "indexer", "action": "sync", "latency_ms": 275.27, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-01-18,info,worker,167.44,true,33369
+id=972647 ts=2026-11-27 level=error service=db action=login latency_ms=317.52 ok=true
+{"id": 580760, "ts": "2026-01-02T00:00:00Z", "level": "info", "service": "auth", "action": "logout", "latency_ms": 69.21, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 106646, "ts": "2026-10-16T00:00:00Z", "level": "debug", "service": "worker", "action": "poll", "latency_ms": 201.41, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-08-18,debug,db,259.35,true,69283
+id=369469 ts=2026-06-26 level=debug service=cache action=poll latency_ms=461.06 ok=false
+{"id": 427596, "ts": "2026-10-02T00:00:00Z", "level": "warn", "service": "auth", "action": "logout", "latency_ms": 96.06, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 815658, "ts": "2026-12-01T00:00:00Z", "level": "error", "service": "indexer", "action": "sync", "latency_ms": 267.57, "ok": false, "meta": {"region": "eu-3", "replica": 2}}
+2026-03-19,error,db,328.89,false,12088
+id=403616 ts=2026-10-08 level=error service=indexer action=poll latency_ms=163.07 ok=true
+{"id": 137791, "ts": "2026-11-07T00:00:00Z", "level": "debug", "service": "cache", "action": "compact", "latency_ms": 471.45, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 576962, "ts": "2026-01-06T00:00:00Z", "level": "warn", "service": "gateway", "action": "flush", "latency_ms": 45.87, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-03-26,warn,auth,167.06,true,79606
+id=357770 ts=2026-09-09 level=info service=worker action=reindex latency_ms=120.45 ok=true
+{"id": 632720, "ts": "2026-01-01T00:00:00Z", "level": "debug", "service": "worker", "action": "sync", "latency_ms": 388.36, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 336347, "ts": "2026-05-22T00:00:00Z", "level": "debug", "service": "worker", "action": "compact", "latency_ms": 228.46, "ok": false, "meta": {"region": "eu-1", "replica": 1}}
+2026-08-16,warn,auth,55.15,true,97539
+id=659274 ts=2026-12-07 level=info service=cache action=poll latency_ms=219.67 ok=true
+{"id": 92065, "ts": "2026-10-26T00:00:00Z", "level": "warn", "service": "indexer", "action": "flush", "latency_ms": 350.89, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 545634, "ts": "2026-08-26T00:00:00Z", "level": "error", "service": "auth", "action": "reindex", "latency_ms": 81.14, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+2026-04-27,info,indexer,216.22,true,78264
+id=748051 ts=2026-04-18 level=error service=auth action=login latency_ms=58.77 ok=true
+{"id": 919170, "ts": "2026-02-18T00:00:00Z", "level": "error", "service": "cache", "action": "poll", "latency_ms": 488.85, "ok": false, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 379867, "ts": "2026-01-02T00:00:00Z", "level": "info", "service": "auth", "action": "login", "latency_ms": 372.24, "ok": false, "meta": {"region": "eu-3", "replica": 2}}
+2026-04-17,error,cache,409.65,false,27852
+id=242785 ts=2026-08-04 level=trace service=cache action=reindex latency_ms=401.99 ok=true
+{"id": 754933, "ts": "2026-11-20T00:00:00Z", "level": "debug", "service": "api", "action": "poll", "latency_ms": 487.53, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 244018, "ts": "2026-10-25T00:00:00Z", "level": "info", "service": "gateway", "action": "sync", "latency_ms": 155.56, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-07-23,error,indexer,358.34,true,20183
+id=86322 ts=2026-04-06 level=debug service=auth action=poll latency_ms=421.10 ok=true
+{"id": 137273, "ts": "2026-08-23T00:00:00Z", "level": "info", "service": "api", "action": "poll", "latency_ms": 360.95, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 470609, "ts": "2026-06-04T00:00:00Z", "level": "info", "service": "auth", "action": "sync", "latency_ms": 187.44, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-05-17,warn,worker,186.97,true,60926
+id=496091 ts=2026-03-07 level=error service=gateway action=poll latency_ms=423.48 ok=true
+{"id": 243524, "ts": "2026-05-10T00:00:00Z", "level": "debug", "service": "gateway", "action": "flush", "latency_ms": 41.77, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 925814, "ts": "2026-08-04T00:00:00Z", "level": "info", "service": "indexer", "action": "poll", "latency_ms": 394.72, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-11-14,error,api,337.94,true,20945
+id=147555 ts=2026-03-18 level=warn service=auth action=poll latency_ms=276.17 ok=true
+{"id": 32569, "ts": "2026-09-13T00:00:00Z", "level": "info", "service": "worker", "action": "logout", "latency_ms": 435.50, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 350278, "ts": "2026-10-24T00:00:00Z", "level": "debug", "service": "cache", "action": "compact", "latency_ms": 411.55, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-11-22,info,db,277.69,true,35333
+id=758830 ts=2026-01-10 level=warn service=api action=flush latency_ms=88.73 ok=true
+{"id": 678062, "ts": "2026-10-06T00:00:00Z", "level": "debug", "service": "db", "action": "login", "latency_ms": 254.87, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 369539, "ts": "2026-02-22T00:00:00Z", "level": "debug", "service": "gateway", "action": "reindex", "latency_ms": 216.21, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+2026-01-07,trace,gateway,255.48,true,10041
+id=710175 ts=2026-01-27 level=info service=cache action=flush latency_ms=335.19 ok=true
+{"id": 378615, "ts": "2026-08-06T00:00:00Z", "level": "warn", "service": "indexer", "action": "logout", "latency_ms": 378.73, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 100386, "ts": "2026-04-08T00:00:00Z", "level": "debug", "service": "auth", "action": "login", "latency_ms": 462.72, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-02-04,info,api,414.71,true,61145
+id=701838 ts=2026-05-04 level=info service=gateway action=compact latency_ms=92.74 ok=true
+{"id": 161849, "ts": "2026-01-12T00:00:00Z", "level": "info", "service": "db", "action": "poll", "latency_ms": 160.79, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 236603, "ts": "2026-06-08T00:00:00Z", "level": "debug", "service": "gateway", "action": "login", "latency_ms": 339.21, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-02-18,debug,api,190.21,true,84418
+id=321374 ts=2026-10-13 level=debug service=db action=reindex latency_ms=9.01 ok=true
+{"id": 109602, "ts": "2026-02-06T00:00:00Z", "level": "info", "service": "gateway", "action": "reindex", "latency_ms": 374.97, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 707185, "ts": "2026-12-18T00:00:00Z", "level": "error", "service": "worker", "action": "poll", "latency_ms": 215.58, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+2026-01-20,info,gateway,125.03,true,15865
+id=960412 ts=2026-07-01 level=trace service=api action=reindex latency_ms=277.76 ok=true
+{"id": 312932, "ts": "2026-01-12T00:00:00Z", "level": "debug", "service": "gateway", "action": "sync", "latency_ms": 265.52, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 121339, "ts": "2026-08-04T00:00:00Z", "level": "warn", "service": "worker", "action": "sync", "latency_ms": 288.15, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-04-15,info,api,152.74,true,21569
+id=7465 ts=2026-12-26 level=trace service=api action=logout latency_ms=400.33 ok=true
+{"id": 518006, "ts": "2026-10-01T00:00:00Z", "level": "warn", "service": "worker", "action": "poll", "latency_ms": 347.84, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 519848, "ts": "2026-03-02T00:00:00Z", "level": "warn", "service": "worker", "action": "reindex", "latency_ms": 174.28, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-09-07,warn,indexer,103.38,true,6829
+id=983654 ts=2026-06-01 level=trace service=auth action=flush latency_ms=43.70 ok=true
+{"id": 259900, "ts": "2026-04-13T00:00:00Z", "level": "warn", "service": "gateway", "action": "logout", "latency_ms": 268.39, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 421996, "ts": "2026-08-16T00:00:00Z", "level": "warn", "service": "db", "action": "compact", "latency_ms": 288.67, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-09-28,info,indexer,24.21,true,289
+id=901153 ts=2026-07-03 level=info service=cache action=flush latency_ms=256.68 ok=true
+{"id": 861970, "ts": "2026-02-22T00:00:00Z", "level": "error", "service": "indexer", "action": "reindex", "latency_ms": 0.72, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 445925, "ts": "2026-08-17T00:00:00Z", "level": "error", "service": "cache", "action": "sync", "latency_ms": 405.54, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+2026-06-14,warn,cache,27.35,true,35665
+id=849189 ts=2026-02-15 level=error service=auth action=poll latency_ms=4.25 ok=true
+{"id": 276219, "ts": "2026-06-19T00:00:00Z", "level": "info", "service": "cache", "action": "logout", "latency_ms": 272.10, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 243401, "ts": "2026-09-22T00:00:00Z", "level": "error", "service": "worker", "action": "sync", "latency_ms": 166.92, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+2026-06-21,warn,api,353.47,true,66609
+id=393895 ts=2026-02-17 level=info service=gateway action=flush latency_ms=262.57 ok=true
+{"id": 365387, "ts": "2026-05-11T00:00:00Z", "level": "warn", "service": "auth", "action": "compact", "latency_ms": 470.20, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 581424, "ts": "2026-05-17T00:00:00Z", "level": "error", "service": "api", "action": "poll", "latency_ms": 5.15, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+2026-03-27,info,worker,404.17,true,46006
+id=109967 ts=2026-05-26 level=warn service=cache action=sync latency_ms=491.37 ok=true
+{"id": 462361, "ts": "2026-11-27T00:00:00Z", "level": "warn", "service": "gateway", "action": "logout", "latency_ms": 417.11, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 14348, "ts": "2026-01-27T00:00:00Z", "level": "info", "service": "worker", "action": "logout", "latency_ms": 165.19, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-02-11,warn,indexer,149.16,true,77786
+id=907615 ts=2026-01-23 level=error service=gateway action=poll latency_ms=102.18 ok=true
+{"id": 277259, "ts": "2026-04-11T00:00:00Z", "level": "error", "service": "api", "action": "reindex", "latency_ms": 474.11, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 222994, "ts": "2026-05-20T00:00:00Z", "level": "warn", "service": "db", "action": "login", "latency_ms": 221.63, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-10-27,warn,api,449.06,false,58484
+id=750857 ts=2026-09-07 level=warn service=api action=logout latency_ms=389.81 ok=true
+{"id": 125840, "ts": "2026-04-07T00:00:00Z", "level": "debug", "service": "db", "action": "flush", "latency_ms": 194.67, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 490585, "ts": "2026-09-16T00:00:00Z", "level": "warn", "service": "db", "action": "compact", "latency_ms": 42.24, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+2026-01-25,debug,api,462.76,true,11906
+id=538830 ts=2026-02-26 level=trace service=indexer action=sync latency_ms=159.73 ok=true
+{"id": 671212, "ts": "2026-04-18T00:00:00Z", "level": "info", "service": "indexer", "action": "logout", "latency_ms": 331.04, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+{"id": 969448, "ts": "2026-05-06T00:00:00Z", "level": "debug", "service": "worker", "action": "reindex", "latency_ms": 313.08, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-03-05,error,api,93.36,true,21416
+id=299962 ts=2026-09-26 level=warn service=worker action=compact latency_ms=289.40 ok=false
+{"id": 728218, "ts": "2026-07-08T00:00:00Z", "level": "debug", "service": "db", "action": "compact", "latency_ms": 122.67, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 397979, "ts": "2026-03-28T00:00:00Z", "level": "error", "service": "gateway", "action": "logout", "latency_ms": 265.70, "ok": false, "meta": {"region": "eu-2", "replica": 1}}
+2026-12-11,warn,cache,217.45,true,32163
+id=302910 ts=2026-04-18 level=error service=indexer action=flush latency_ms=176.53 ok=true
+{"id": 518145, "ts": "2026-09-10T00:00:00Z", "level": "debug", "service": "gateway", "action": "flush", "latency_ms": 36.00, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 870850, "ts": "2026-06-23T00:00:00Z", "level": "debug", "service": "cache", "action": "sync", "latency_ms": 452.36, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-06-22,trace,indexer,155.75,true,88357
+id=746729 ts=2026-10-05 level=trace service=db action=login latency_ms=475.87 ok=true
+{"id": 483129, "ts": "2026-12-13T00:00:00Z", "level": "error", "service": "gateway", "action": "logout", "latency_ms": 433.70, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 705368, "ts": "2026-09-04T00:00:00Z", "level": "info", "service": "indexer", "action": "compact", "latency_ms": 439.33, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-11-17,trace,api,243.40,true,47130
+id=151719 ts=2026-11-24 level=error service=api action=flush latency_ms=292.07 ok=true
+{"id": 450530, "ts": "2026-03-14T00:00:00Z", "level": "debug", "service": "api", "action": "poll", "latency_ms": 493.23, "ok": false, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 26166, "ts": "2026-11-24T00:00:00Z", "level": "error", "service": "indexer", "action": "poll", "latency_ms": 403.46, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-10-01,debug,indexer,200.96,true,51928
+id=907304 ts=2026-08-23 level=error service=api action=sync latency_ms=183.89 ok=true
+{"id": 330898, "ts": "2026-04-07T00:00:00Z", "level": "error", "service": "api", "action": "reindex", "latency_ms": 219.17, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 960595, "ts": "2026-06-13T00:00:00Z", "level": "warn", "service": "indexer", "action": "login", "latency_ms": 44.01, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-03-18,info,db,299.39,true,62027
+id=948026 ts=2026-09-16 level=info service=api action=sync latency_ms=438.56 ok=true
+{"id": 120129, "ts": "2026-06-19T00:00:00Z", "level": "debug", "service": "auth", "action": "flush", "latency_ms": 234.08, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 975637, "ts": "2026-07-10T00:00:00Z", "level": "error", "service": "worker", "action": "compact", "latency_ms": 190.24, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+2026-04-23,trace,gateway,132.82,true,90728
+id=917986 ts=2026-06-23 level=info service=indexer action=reindex latency_ms=23.32 ok=true
+{"id": 343086, "ts": "2026-08-02T00:00:00Z", "level": "info", "service": "api", "action": "poll", "latency_ms": 116.01, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 551463, "ts": "2026-02-24T00:00:00Z", "level": "debug", "service": "db", "action": "compact", "latency_ms": 467.64, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-01-21,trace,auth,268.39,true,3290
+id=124188 ts=2026-12-18 level=trace service=indexer action=login latency_ms=384.98 ok=true
+{"id": 10164, "ts": "2026-11-14T00:00:00Z", "level": "debug", "service": "worker", "action": "flush", "latency_ms": 415.33, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 134835, "ts": "2026-02-07T00:00:00Z", "level": "warn", "service": "api", "action": "poll", "latency_ms": 422.72, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-09-28,debug,indexer,296.30,true,92371
+id=590603 ts=2026-11-10 level=error service=indexer action=reindex latency_ms=73.77 ok=true
+{"id": 168591, "ts": "2026-01-02T00:00:00Z", "level": "warn", "service": "api", "action": "sync", "latency_ms": 271.15, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 51611, "ts": "2026-04-17T00:00:00Z", "level": "info", "service": "api", "action": "login", "latency_ms": 457.61, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-09-20,debug,indexer,419.24,true,56063
+id=254449 ts=2026-06-12 level=debug service=api action=sync latency_ms=271.39 ok=true
+{"id": 48833, "ts": "2026-03-21T00:00:00Z", "level": "warn", "service": "indexer", "action": "poll", "latency_ms": 33.57, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 650183, "ts": "2026-04-06T00:00:00Z", "level": "debug", "service": "worker", "action": "flush", "latency_ms": 464.91, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-04-15,error,db,220.90,true,7615
+id=318163 ts=2026-06-05 level=warn service=auth action=flush latency_ms=327.88 ok=true
+{"id": 839683, "ts": "2026-06-07T00:00:00Z", "level": "debug", "service": "api", "action": "reindex", "latency_ms": 47.99, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 709138, "ts": "2026-09-01T00:00:00Z", "level": "info", "service": "gateway", "action": "reindex", "latency_ms": 113.77, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+2026-04-22,info,api,233.71,true,85128
+id=983434 ts=2026-11-13 level=trace service=gateway action=logout latency_ms=163.86 ok=false
+{"id": 104071, "ts": "2026-02-07T00:00:00Z", "level": "info", "service": "cache", "action": "login", "latency_ms": 50.88, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 907549, "ts": "2026-03-15T00:00:00Z", "level": "debug", "service": "db", "action": "reindex", "latency_ms": 484.55, "ok": false, "meta": {"region": "eu-1", "replica": 3}}
+2026-07-19,error,cache,379.61,true,13019
+id=494844 ts=2026-01-24 level=info service=db action=poll latency_ms=147.43 ok=true
+{"id": 512178, "ts": "2026-02-21T00:00:00Z", "level": "warn", "service": "gateway", "action": "sync", "latency_ms": 295.53, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 326795, "ts": "2026-10-28T00:00:00Z", "level": "warn", "service": "gateway", "action": "flush", "latency_ms": 436.71, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+2026-12-21,error,gateway,325.04,true,71491
+id=751853 ts=2026-04-08 level=error service=auth action=login latency_ms=396.71 ok=true
+{"id": 565613, "ts": "2026-10-01T00:00:00Z", "level": "warn", "service": "cache", "action": "poll", "latency_ms": 400.73, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 332893, "ts": "2026-04-10T00:00:00Z", "level": "info", "service": "worker", "action": "reindex", "latency_ms": 388.75, "ok": false, "meta": {"region": "eu-2", "replica": 1}}
+2026-12-10,warn,api,189.22,true,67356
+id=484025 ts=2026-06-10 level=trace service=gateway action=compact latency_ms=140.38 ok=true
+{"id": 985983, "ts": "2026-10-16T00:00:00Z", "level": "info", "service": "worker", "action": "sync", "latency_ms": 317.49, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 788627, "ts": "2026-10-13T00:00:00Z", "level": "error", "service": "gateway", "action": "logout", "latency_ms": 351.06, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-07-08,trace,indexer,265.28,true,75442
+id=426352 ts=2026-05-05 level=debug service=worker action=logout latency_ms=405.21 ok=true
+{"id": 967465, "ts": "2026-07-01T00:00:00Z", "level": "error", "service": "cache", "action": "logout", "latency_ms": 9.96, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 812558, "ts": "2026-11-01T00:00:00Z", "level": "info", "service": "db", "action": "compact", "latency_ms": 343.39, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-04-21,error,worker,13.82,false,91838
+id=124952 ts=2026-11-15 level=warn service=db action=logout latency_ms=72.09 ok=true
+{"id": 735297, "ts": "2026-10-09T00:00:00Z", "level": "info", "service": "worker", "action": "compact", "latency_ms": 66.24, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 928471, "ts": "2026-10-19T00:00:00Z", "level": "debug", "service": "auth", "action": "poll", "latency_ms": 89.61, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+2026-09-10,trace,gateway,410.09,false,91942
+id=8468 ts=2026-01-03 level=info service=indexer action=logout latency_ms=289.58 ok=true
+{"id": 624759, "ts": "2026-09-07T00:00:00Z", "level": "warn", "service": "db", "action": "poll", "latency_ms": 0.70, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 492635, "ts": "2026-04-14T00:00:00Z", "level": "error", "service": "auth", "action": "compact", "latency_ms": 164.41, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-12-24,debug,api,414.23,true,85981
+id=211085 ts=2026-12-18 level=trace service=auth action=logout latency_ms=229.48 ok=true
+{"id": 955041, "ts": "2026-03-24T00:00:00Z", "level": "info", "service": "indexer", "action": "compact", "latency_ms": 497.69, "ok": false, "meta": {"region": "eu-3", "replica": 3}}
+{"id": 769324, "ts": "2026-12-09T00:00:00Z", "level": "warn", "service": "gateway", "action": "flush", "latency_ms": 283.45, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-03-19,trace,gateway,214.83,false,18763
+id=42058 ts=2026-05-15 level=info service=worker action=reindex latency_ms=154.64 ok=true
+{"id": 350974, "ts": "2026-01-03T00:00:00Z", "level": "info", "service": "api", "action": "sync", "latency_ms": 164.30, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 808830, "ts": "2026-09-18T00:00:00Z", "level": "debug", "service": "auth", "action": "sync", "latency_ms": 22.69, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-06-22,trace,indexer,203.09,true,84797
+id=447696 ts=2026-04-17 level=debug service=worker action=flush latency_ms=37.63 ok=true
+{"id": 704390, "ts": "2026-05-19T00:00:00Z", "level": "error", "service": "auth", "action": "sync", "latency_ms": 16.87, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 937683, "ts": "2026-06-24T00:00:00Z", "level": "debug", "service": "cache", "action": "reindex", "latency_ms": 192.68, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-08-03,error,cache,377.15,true,88036
+id=89447 ts=2026-09-25 level=warn service=cache action=poll latency_ms=130.56 ok=true
+{"id": 417048, "ts": "2026-02-08T00:00:00Z", "level": "error", "service": "api", "action": "flush", "latency_ms": 100.44, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 958429, "ts": "2026-03-07T00:00:00Z", "level": "debug", "service": "api", "action": "reindex", "latency_ms": 295.69, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+2026-01-22,trace,gateway,37.71,true,98529
+id=546442 ts=2026-12-27 level=warn service=cache action=login latency_ms=405.39 ok=true
+{"id": 467894, "ts": "2026-01-21T00:00:00Z", "level": "debug", "service": "worker", "action": "reindex", "latency_ms": 221.80, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 835783, "ts": "2026-10-28T00:00:00Z", "level": "error", "service": "worker", "action": "logout", "latency_ms": 486.66, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-05-22,trace,api,283.91,true,61157
+id=314948 ts=2026-04-25 level=trace service=auth action=poll latency_ms=454.78 ok=true
+{"id": 466178, "ts": "2026-05-22T00:00:00Z", "level": "info", "service": "gateway", "action": "compact", "latency_ms": 123.94, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 860705, "ts": "2026-08-11T00:00:00Z", "level": "error", "service": "api", "action": "compact", "latency_ms": 151.55, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+2026-01-09,warn,auth,192.79,true,56267
+id=541744 ts=2026-01-05 level=warn service=indexer action=login latency_ms=292.90 ok=true
+{"id": 516880, "ts": "2026-02-07T00:00:00Z", "level": "error", "service": "db", "action": "login", "latency_ms": 200.07, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 183861, "ts": "2026-07-21T00:00:00Z", "level": "debug", "service": "gateway", "action": "login", "latency_ms": 446.55, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-06-04,info,db,137.99,true,90745
+id=210862 ts=2026-11-07 level=warn service=indexer action=logout latency_ms=387.61 ok=true
+{"id": 939526, "ts": "2026-08-04T00:00:00Z", "level": "info", "service": "api", "action": "flush", "latency_ms": 371.90, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 921914, "ts": "2026-11-13T00:00:00Z", "level": "info", "service": "worker", "action": "compact", "latency_ms": 274.40, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+2026-02-05,warn,indexer,127.02,true,7795
+id=561952 ts=2026-01-02 level=warn service=auth action=flush latency_ms=478.94 ok=true
+{"id": 558548, "ts": "2026-12-12T00:00:00Z", "level": "debug", "service": "worker", "action": "login", "latency_ms": 63.72, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 630235, "ts": "2026-05-05T00:00:00Z", "level": "error", "service": "db", "action": "login", "latency_ms": 363.40, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-06-07,error,api,60.56,true,47040
+id=375233 ts=2026-08-05 level=error service=indexer action=reindex latency_ms=43.99 ok=true
+{"id": 974670, "ts": "2026-02-21T00:00:00Z", "level": "debug", "service": "indexer", "action": "login", "latency_ms": 430.81, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 403974, "ts": "2026-03-18T00:00:00Z", "level": "info", "service": "api", "action": "flush", "latency_ms": 142.21, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-06-09,warn,cache,412.25,false,98482
+id=936688 ts=2026-05-02 level=error service=auth action=sync latency_ms=473.57 ok=true
+{"id": 410244, "ts": "2026-08-23T00:00:00Z", "level": "error", "service": "gateway", "action": "compact", "latency_ms": 406.05, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 164560, "ts": "2026-08-14T00:00:00Z", "level": "warn", "service": "worker", "action": "sync", "latency_ms": 381.91, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-03-25,error,api,387.77,true,6550
+id=841238 ts=2026-01-18 level=warn service=cache action=compact latency_ms=176.94 ok=true
+{"id": 239167, "ts": "2026-07-11T00:00:00Z", "level": "info", "service": "gateway", "action": "sync", "latency_ms": 412.26, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 840898, "ts": "2026-10-19T00:00:00Z", "level": "debug", "service": "indexer", "action": "logout", "latency_ms": 486.60, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+2026-05-07,trace,db,116.47,true,11013
+id=784496 ts=2026-01-04 level=error service=indexer action=compact latency_ms=24.10 ok=true
+{"id": 490966, "ts": "2026-01-14T00:00:00Z", "level": "debug", "service": "auth", "action": "logout", "latency_ms": 309.39, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 313604, "ts": "2026-09-01T00:00:00Z", "level": "info", "service": "db", "action": "sync", "latency_ms": 203.11, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-11-14,trace,db,265.31,true,55280
+id=556383 ts=2026-08-07 level=error service=gateway action=login latency_ms=294.41 ok=true
+{"id": 355639, "ts": "2026-12-25T00:00:00Z", "level": "info", "service": "gateway", "action": "compact", "latency_ms": 392.77, "ok": false, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 524062, "ts": "2026-08-04T00:00:00Z", "level": "error", "service": "worker", "action": "logout", "latency_ms": 178.75, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-01-25,debug,api,231.16,true,9290
+id=586048 ts=2026-07-24 level=trace service=auth action=poll latency_ms=329.05 ok=true
+{"id": 946741, "ts": "2026-02-09T00:00:00Z", "level": "info", "service": "cache", "action": "sync", "latency_ms": 171.79, "ok": false, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 588035, "ts": "2026-12-21T00:00:00Z", "level": "info", "service": "db", "action": "login", "latency_ms": 345.34, "ok": false, "meta": {"region": "eu-3", "replica": 1}}
+2026-01-21,trace,worker,304.99,true,1639
+id=385202 ts=2026-08-14 level=error service=worker action=compact latency_ms=420.19 ok=true
+{"id": 209658, "ts": "2026-06-07T00:00:00Z", "level": "warn", "service": "worker", "action": "compact", "latency_ms": 470.38, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 365869, "ts": "2026-12-12T00:00:00Z", "level": "debug", "service": "gateway", "action": "flush", "latency_ms": 72.20, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+2026-08-08,warn,auth,366.85,true,73537
+id=891557 ts=2026-11-20 level=info service=cache action=logout latency_ms=276.85 ok=true
+{"id": 65896, "ts": "2026-07-04T00:00:00Z", "level": "error", "service": "indexer", "action": "login", "latency_ms": 305.69, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 926358, "ts": "2026-11-14T00:00:00Z", "level": "warn", "service": "cache", "action": "flush", "latency_ms": 403.40, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-04-08,trace,auth,483.79,true,44648
+id=632929 ts=2026-01-25 level=error service=db action=logout latency_ms=318.58 ok=true
+{"id": 786239, "ts": "2026-06-24T00:00:00Z", "level": "debug", "service": "cache", "action": "reindex", "latency_ms": 115.24, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+{"id": 159015, "ts": "2026-01-06T00:00:00Z", "level": "error", "service": "cache", "action": "sync", "latency_ms": 114.59, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-12-08,trace,worker,440.68,true,40256
+id=623561 ts=2026-02-08 level=warn service=cache action=compact latency_ms=320.02 ok=true
+{"id": 307493, "ts": "2026-02-05T00:00:00Z", "level": "debug", "service": "auth", "action": "sync", "latency_ms": 405.63, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 292000, "ts": "2026-12-04T00:00:00Z", "level": "error", "service": "gateway", "action": "sync", "latency_ms": 419.61, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+2026-05-14,error,db,220.75,true,23323
+id=626192 ts=2026-11-19 level=warn service=cache action=poll latency_ms=274.81 ok=false
+{"id": 17605, "ts": "2026-12-15T00:00:00Z", "level": "error", "service": "cache", "action": "logout", "latency_ms": 302.23, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 633133, "ts": "2026-09-11T00:00:00Z", "level": "warn", "service": "indexer", "action": "poll", "latency_ms": 368.64, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-12-15,info,cache,198.55,true,23020
+id=841822 ts=2026-12-08 level=error service=worker action=sync latency_ms=422.98 ok=true
+{"id": 586368, "ts": "2026-11-26T00:00:00Z", "level": "warn", "service": "worker", "action": "reindex", "latency_ms": 175.59, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 744346, "ts": "2026-07-10T00:00:00Z", "level": "error", "service": "indexer", "action": "login", "latency_ms": 457.16, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+2026-12-23,warn,worker,445.02,true,51070
+id=589956 ts=2026-02-19 level=warn service=auth action=compact latency_ms=279.04 ok=true
+{"id": 7924, "ts": "2026-04-04T00:00:00Z", "level": "error", "service": "indexer", "action": "compact", "latency_ms": 271.99, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 417349, "ts": "2026-07-23T00:00:00Z", "level": "debug", "service": "api", "action": "poll", "latency_ms": 248.96, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-04-28,trace,indexer,406.07,true,7963
+id=818038 ts=2026-03-15 level=trace service=auth action=logout latency_ms=374.44 ok=true
+{"id": 407099, "ts": "2026-12-27T00:00:00Z", "level": "debug", "service": "cache", "action": "compact", "latency_ms": 417.10, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 6467, "ts": "2026-04-07T00:00:00Z", "level": "error", "service": "worker", "action": "reindex", "latency_ms": 99.13, "ok": false, "meta": {"region": "eu-1", "replica": 1}}
+2026-03-01,trace,db,443.63,true,59286
+id=833150 ts=2026-10-17 level=warn service=cache action=sync latency_ms=423.30 ok=true
+{"id": 5782, "ts": "2026-05-02T00:00:00Z", "level": "debug", "service": "cache", "action": "reindex", "latency_ms": 170.34, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 76258, "ts": "2026-07-06T00:00:00Z", "level": "error", "service": "indexer", "action": "poll", "latency_ms": 472.02, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-04-06,error,db,192.16,true,51464
+id=573646 ts=2026-04-26 level=error service=api action=sync latency_ms=281.25 ok=true
+{"id": 328343, "ts": "2026-03-27T00:00:00Z", "level": "error", "service": "db", "action": "compact", "latency_ms": 291.28, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 480329, "ts": "2026-09-23T00:00:00Z", "level": "debug", "service": "gateway", "action": "sync", "latency_ms": 252.33, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-04-06,warn,api,199.12,true,64180
+id=592207 ts=2026-03-25 level=warn service=indexer action=sync latency_ms=243.64 ok=true
+{"id": 271955, "ts": "2026-06-06T00:00:00Z", "level": "error", "service": "auth", "action": "flush", "latency_ms": 325.64, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 248146, "ts": "2026-09-12T00:00:00Z", "level": "warn", "service": "worker", "action": "compact", "latency_ms": 304.51, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-04-14,warn,api,385.29,true,18517
+id=285156 ts=2026-09-13 level=info service=indexer action=sync latency_ms=48.94 ok=true
+{"id": 321545, "ts": "2026-05-15T00:00:00Z", "level": "info", "service": "api", "action": "flush", "latency_ms": 292.38, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+{"id": 179536, "ts": "2026-09-18T00:00:00Z", "level": "info", "service": "indexer", "action": "reindex", "latency_ms": 157.30, "ok": false, "meta": {"region": "eu-2", "replica": 2}}
+2026-07-13,debug,worker,53.83,true,5671
+id=780462 ts=2026-11-25 level=info service=cache action=poll latency_ms=322.90 ok=true
+{"id": 164291, "ts": "2026-04-03T00:00:00Z", "level": "error", "service": "worker", "action": "logout", "latency_ms": 263.35, "ok": true, "meta": {"region": "eu-1", "replica": 2}}
+{"id": 682769, "ts": "2026-06-15T00:00:00Z", "level": "info", "service": "auth", "action": "compact", "latency_ms": 213.69, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-04-24,debug,db,202.59,true,57957
+id=33956 ts=2026-03-18 level=debug service=auth action=poll latency_ms=169.13 ok=true
+{"id": 575636, "ts": "2026-09-24T00:00:00Z", "level": "error", "service": "worker", "action": "flush", "latency_ms": 405.87, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+{"id": 877758, "ts": "2026-02-23T00:00:00Z", "level": "info", "service": "db", "action": "reindex", "latency_ms": 138.02, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-08-07,trace,db,345.99,true,24308
+id=785262 ts=2026-04-28 level=warn service=auth action=poll latency_ms=320.15 ok=true
+{"id": 557959, "ts": "2026-07-04T00:00:00Z", "level": "error", "service": "cache", "action": "flush", "latency_ms": 466.83, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+{"id": 871662, "ts": "2026-01-19T00:00:00Z", "level": "warn", "service": "worker", "action": "login", "latency_ms": 122.36, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+2026-08-15,info,auth,284.26,true,41314
+id=199403 ts=2026-03-09 level=trace service=gateway action=login latency_ms=347.62 ok=true
+{"id": 823314, "ts": "2026-04-05T00:00:00Z", "level": "debug", "service": "cache", "action": "sync", "latency_ms": 55.82, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 246936, "ts": "2026-07-11T00:00:00Z", "level": "debug", "service": "worker", "action": "login", "latency_ms": 403.06, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-04-24,warn,auth,18.38,true,56
+id=34642 ts=2026-07-06 level=info service=indexer action=logout latency_ms=204.69 ok=true
+{"id": 421458, "ts": "2026-02-01T00:00:00Z", "level": "error", "service": "cache", "action": "compact", "latency_ms": 326.21, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 879074, "ts": "2026-09-01T00:00:00Z", "level": "info", "service": "cache", "action": "reindex", "latency_ms": 323.75, "ok": false, "meta": {"region": "eu-2", "replica": 1}}
+2026-03-16,debug,cache,58.94,true,67106
+id=234484 ts=2026-08-12 level=trace service=indexer action=flush latency_ms=70.54 ok=true
+{"id": 241015, "ts": "2026-02-19T00:00:00Z", "level": "debug", "service": "gateway", "action": "compact", "latency_ms": 263.24, "ok": false, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 518016, "ts": "2026-06-03T00:00:00Z", "level": "warn", "service": "gateway", "action": "sync", "latency_ms": 274.44, "ok": true, "meta": {"region": "eu-1", "replica": 1}}
+2026-03-06,warn,gateway,4.97,true,7817
+id=967587 ts=2026-01-18 level=trace service=indexer action=flush latency_ms=102.21 ok=true
+{"id": 807694, "ts": "2026-01-16T00:00:00Z", "level": "warn", "service": "cache", "action": "poll", "latency_ms": 35.59, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 167047, "ts": "2026-11-24T00:00:00Z", "level": "debug", "service": "worker", "action": "compact", "latency_ms": 461.17, "ok": true, "meta": {"region": "eu-3", "replica": 1}}
+2026-04-12,info,worker,407.92,true,83917
+id=654431 ts=2026-07-10 level=info service=gateway action=flush latency_ms=418.42 ok=true
+{"id": 847597, "ts": "2026-06-16T00:00:00Z", "level": "error", "service": "indexer", "action": "sync", "latency_ms": 204.06, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 222934, "ts": "2026-01-03T00:00:00Z", "level": "debug", "service": "api", "action": "login", "latency_ms": 282.42, "ok": true, "meta": {"region": "eu-2", "replica": 1}}
+2026-03-22,trace,db,34.13,true,92169
+id=201375 ts=2026-05-24 level=warn service=indexer action=reindex latency_ms=100.83 ok=true
+{"id": 61859, "ts": "2026-09-11T00:00:00Z", "level": "debug", "service": "auth", "action": "sync", "latency_ms": 326.25, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 915457, "ts": "2026-11-13T00:00:00Z", "level": "warn", "service": "indexer", "action": "login", "latency_ms": 85.88, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-03-04,debug,worker,349.46,true,89337
+id=644827 ts=2026-03-12 level=debug service=gateway action=sync latency_ms=283.57 ok=false
+{"id": 747137, "ts": "2026-04-04T00:00:00Z", "level": "info", "service": "cache", "action": "reindex", "latency_ms": 138.75, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+{"id": 151022, "ts": "2026-09-17T00:00:00Z", "level": "error", "service": "db", "action": "reindex", "latency_ms": 255.03, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-12-11,info,api,109.35,true,78170
+id=164624 ts=2026-02-10 level=trace service=indexer action=poll latency_ms=82.44 ok=true
+{"id": 6160, "ts": "2026-08-13T00:00:00Z", "level": "debug", "service": "auth", "action": "flush", "latency_ms": 341.41, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+{"id": 18547, "ts": "2026-07-21T00:00:00Z", "level": "warn", "service": "indexer", "action": "compact", "latency_ms": 86.77, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+2026-03-12,warn,worker,10.89,true,8640
+id=903956 ts=2026-04-04 level=warn service=auth action=login latency_ms=486.41 ok=false
+{"id": 538472, "ts": "2026-08-15T00:00:00Z", "level": "info", "service": "api", "action": "flush", "latency_ms": 9.64, "ok": true, "meta": {"region": "eu-2", "replica": 2}}
+{"id": 911297, "ts": "2026-05-26T00:00:00Z", "level": "error", "service": "gateway", "action": "sync", "latency_ms": 437.15, "ok": true, "meta": {"region": "eu-3", "replica": 2}}
+2026-08-18,debug,worker,417.06,true,71494
+id=609010 ts=2026-09-09 level=info service=worker action=compact latency_ms=209.61 ok=true
+{"id": 568017, "ts": "2026-11-24T00:00:00Z", "level": "info", "service": "gateway", "action": "compact", "latency_ms": 425.62, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id": 485559, "ts": "2026-10-21T00:00:00Z", "level": "debug", "service": "db", "action": "compact", "latency_ms": 117.56, "ok": true, "meta": {"region": "eu-2", "replica": 3}}
+2026-02-17,trace,auth,306.43,true,8380
+id=962199 ts=2026-05-13 level=debug service=gateway action=logout latency_ms=389.31 ok=false
+{"id": 28058, "ts": "2026-04-11T00:00:00Z", "level": "error", "service": "gateway", "action": "reindex", "latency_ms": 4.69, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+{"id": 522553, "ts": "2026-03-03T00:00:00Z", "level": "info", "service": "auth", "action": "reindex", "latency_ms": 291.69, "ok": true, "meta": {"region": "eu-3", "replica": 3}}
+2026-11-25,error,auth,232.66,true,13820
+id=66220 ts=2026-01-13 level=trace service=worker action=poll latency_ms=391.54 ok=true
+{"id": 131616, "ts": "2026-07-08T00:00:00Z", "level": "error", "service": "api", "action": "flush", "latency_ms": 395.91, "ok": true, "meta": {"region": "eu-1", "replica": 3}}
+{"id":

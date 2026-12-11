@@ -165,10 +165,14 @@ Six ideas, each independent:
    compressed like any other new file.
 
 4. **A native engine for the cases LZ misses.**
-   `sca-cm` mixes seven byte contexts and a match model, then codes with a
-   12-bit arithmetic coder. It is integer-only, so it decodes bit-identically
-   on every platform. It wins on text-like data up to a few MiB (JSON logs,
-   small documents) and steps aside above that, where a 64 MiB LZ window wins.
+   `cm2` mixes eight byte contexts and a match model through two adaptive
+   mixer stages, then codes with a 12-bit arithmetic coder. Small segments
+   (up to 256 KiB) can start warm: the engine measures cold vs two built-in
+   64 KiB prior shards — log-like text, or structured data — and keeps the
+   smallest, so a 4 KiB file compresses with the context of a large one. It is
+   integer-only, so it decodes bit-identically on every platform. It wins on
+   text-like data and steps aside above a few MiB, where a 64 MiB LZ window
+   wins. v0.9's single-stage `cm` (engine 6) still decodes older archives.
 
 5. **A transpose for structured text.**
    When every line has the same field count, the segment is stored column by
@@ -190,7 +194,9 @@ sca --balanced bigdir/
 
 AMD Ryzen 9 9950X, 32 threads, Linux, release build. Sizes are MiB; times are
 the pack step. The default verification decodes the archive once more, which is
-much faster than encoding for LZ data.
+much faster than encoding for LZ data. Tables below were measured on v0.9.1;
+v0.10 swaps `cm` for `cm2` in the candidate set, equal or better on every
+corpus measured so far (standalone table beneath).
 
 | corpus | `tar\|zstd-19` | `tar\|zstd-3` | `tar\|xz-9` | `sca --balanced` | `sca --size` |
 |---|---|---|---|---|---|
@@ -206,6 +212,18 @@ much faster than encoding for LZ data.
 | enwik8 slice, 10 MiB | **2.55 MiB** | 2.67 MiB | 2.60 MiB |
 | enwik8, 95 MiB | 25.05 MiB | 25.71 MiB | **23.71 MiB** |
 | Rust slice, 10 MiB | — | 91.2 KiB | **90.1 KiB** |
+
+`cm2` (v0.10), measured alone on raw segments — every corpus beats both v0.9's
+`cm` and the LZ tools where it is chosen:
+
+| corpus | `cm2` | `cm` (v0.9) | zstd-19 | xz-9 |
+|---|---|---|---|---|
+| 4 KiB log lines | **485 B** | 640 B | 542 B | 652 B |
+| 32 KiB log lines | **2.80 KiB** | 3.05 KiB | 3.34 KiB | 3.55 KiB |
+| 128 KiB log lines | **9.61 KiB** | 9.96 KiB | 12.96 KiB | 12.91 KiB |
+| 512 KiB JSON lines | **41.24 KiB** | 42.15 KiB | 51.75 KiB | 49.70 KiB |
+| 5.6 MiB JSON lines | **450 KiB** | 454 KiB | 514 KiB | 516 KiB |
+| 12.9 MiB log lines | **876 KiB** | 882 KiB | 1.27 MiB | 1.21 MiB |
 
 **Differential mode** (13.7 MB tree: eight JSON logs, two CSVs, two documents;
 four small edits — one log line inserted, one CSV cell changed, 20 rows
@@ -230,7 +248,9 @@ deleted):
   bytes, `sca` never comes out larger than zstd-19 alone — up to 16 MiB the
   comparison is measured; above that a cheap probe triggers a real zstd-19 run
   when it could win, and the receipt then drops the `≈`.
-- On **small text** the native engine wins: 2% over both on a 10 MiB slice.
+- On **small text** the native engine wins: `cm2` is 0.7–24% under v0.9's `cm`
+  on the corpora above — biggest at 4 KiB, where it also beats zstd-19
+  outright (485 B vs 542 B), a verdict v0.9's engine lost.
 - On **large text** the LZ window wins; the policy measures that and picks xz.
 - **Delta is the real win**: four small edits in 13.7 MB cost 1.6 KiB, not
   1.2 MB — a 775× smaller archive than the best single tool, and 24× faster
@@ -238,7 +258,7 @@ deleted):
 - `--size` is a true best-of, so it costs the sum of its candidates — unless
   a probe shows the bytes are incompressible, where none of them can win.
 
-## Limitations (v0.9)
+## Limitations (v0.10)
 
 - Packing holds one wave of segments (workers × up to 256 MiB) plus the
   manifest; the archive itself is spooled. That spool needs temporary disk
@@ -249,6 +269,10 @@ deleted):
 - `-j` overrides the RAM-based worker cap; on a small machine, ask for fewer
   workers, not more.
 - Segments are capped at 256 MiB.
+- `cm2` runs ~1.3–1.7× slower than v0.9's `cm` at the same table size, and a
+  segment up to 256 KiB measures up to three warm/cold starts (each 64 KiB
+  prior replay costs tens of ms). The binary carries the two prior shards
+  (~128 KiB).
 - `--time` uses zstd-1 and skips the zstd-19 baseline and safety net entirely,
   so it prints no baseline and gives up the ratio guarantee.
 - Above 16 MiB per segment the baseline is estimated from a probe and shown
@@ -274,8 +298,9 @@ deleted):
 - [x] Differential mode against a reference tree
 - [x] Byte-level delta: an edit costs the bytes it touched
 - [x] `sca-cm`: a native context-mixing engine
-- [ ] Sharded prior: compress small files like large ones
-- [ ] A second mixer stage and a longer match model for cm
+- [x] Sharded prior: compress small files like large ones
+- [x] A second mixer stage for cm (a longer match model was measured and
+      rejected: it helped JSON but hurt concatenated text)
 - [x] Columnar transform for JSON/CSV
 - [x] Per-run receipt: dedupe, delta, transpose, and a zstd-19 baseline
 - [x] Parallel compression and decompression, `-v` progress, `-j` workers

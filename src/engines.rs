@@ -15,6 +15,8 @@ pub enum Engine {
     ZstdDict = 5,
     /// Native context mixing.
     Cm = 6,
+    /// Native context mixing, two-stage mixer, built-in prior shards.
+    Cm2 = 7,
 }
 
 impl Engine {
@@ -27,6 +29,7 @@ impl Engine {
             4 => Engine::Brotli,
             5 => Engine::ZstdDict,
             6 => Engine::Cm,
+            7 => Engine::Cm2,
             _ => return None,
         })
     }
@@ -40,6 +43,7 @@ impl Engine {
             Engine::Brotli => "brotli",
             Engine::ZstdDict => "zstd+dict",
             Engine::Cm => "cm",
+            Engine::Cm2 => "cm2",
         }
     }
 
@@ -57,6 +61,7 @@ impl Engine {
                 c.compress(src).context("zstd: compress with dictionary")?
             }
             Engine::Cm => crate::cm::compress(src, level as usize),
+            Engine::Cm2 => crate::cm2::compress(src, level as usize),
             Engine::Xz => {
                 let mut enc = xz2::write::XzEncoder::new(Vec::new(), level as u32);
                 enc.write_all(src)?;
@@ -86,6 +91,7 @@ impl Engine {
                     .context("zstd: corrupt or truncated block")?
             }
             Engine::Cm => crate::cm::decompress(src, orig_len)?,
+            Engine::Cm2 => crate::cm2::decompress(src, orig_len)?,
             Engine::Xz => {
                 let mut dec = xz2::read::XzDecoder::new(src);
                 let mut out = Vec::with_capacity(orig_len);
@@ -130,7 +136,7 @@ pub fn candidates(mode: crate::policy::Mode, has_dict: bool) -> Vec<Candidate> {
         }],
         Mode::Balanced => vec![
             Candidate {
-                engine: Engine::Cm,
+                engine: Engine::Cm2,
                 level: 20,
             },
             Candidate {
@@ -152,7 +158,7 @@ pub fn candidates(mode: crate::policy::Mode, has_dict: bool) -> Vec<Candidate> {
         ],
         Mode::Size => vec![
             Candidate {
-                engine: Engine::Cm,
+                engine: Engine::Cm2,
                 level: 21,
             },
             Candidate {

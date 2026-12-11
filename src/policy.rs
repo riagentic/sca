@@ -117,7 +117,7 @@ impl Chooser {
     }
 
     fn allowed(c: Candidate, len: usize) -> bool {
-        !(c.engine == Engine::Cm && len > CM_MAX_SEGMENT)
+        !(matches!(c.engine, Engine::Cm | Engine::Cm2) && len > CM_MAX_SEGMENT)
     }
 
     /// True when a 1 MiB zstd-1 probe cannot make the bytes smaller. No
