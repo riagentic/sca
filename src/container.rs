@@ -262,6 +262,10 @@ pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
     }
     let ver = r.u8()?;
     if ver != VERSION {
+        // Compatibility promise: archives written by sca 0.8.0 (the first
+        // tagged release) and later stay decodable by any future sca.
+        // Versions 1-4 only ever existed in untagged pre-0.8 development;
+        // nothing in the wild holds them, so they are rejected, not emulated.
         bail!("unsupported version {ver} (this build reads {VERSION})");
     }
     let mode = r.u8()?;

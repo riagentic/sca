@@ -486,3 +486,96 @@ fn v0_9_1_cm_archive_still_decodes() {
     let got = fs::read(t.path().join("v0.9.1-cm")).unwrap();
     assert_eq!(got, want);
 }
+
+fn golden_file(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(name)
+}
+
+/// Archives written by v0.10.0 — one per reachable selection — must stay
+/// decodable forever. Each golden is paired with the exact bytes that
+/// produced it; decode output is named after the archive.
+#[test]
+fn v0_10_0_cm2_archive_still_decodes() {
+    let t = Temp::new("g-cm2");
+    fs::copy(
+        golden_file("v0.10.0-cm2.sca"),
+        t.path().join("v0.10.0-cm2.sca"),
+    )
+    .unwrap();
+    ok(sca(&[
+        "-q",
+        t.path().join("v0.10.0-cm2.sca").to_str().unwrap(),
+    ]));
+    // Same 32 KiB log as the v0.9.1 golden, repacked by cm2.
+    assert_eq!(
+        fs::read(t.path().join("v0.10.0-cm2")).unwrap(),
+        fs::read(golden_file("v0.9.1-cm.txt")).unwrap()
+    );
+}
+
+#[test]
+fn v0_10_0_store_archive_still_decodes() {
+    let t = Temp::new("g-store");
+    fs::copy(
+        golden_file("v0.10.0-store.sca"),
+        t.path().join("v0.10.0-store.sca"),
+    )
+    .unwrap();
+    ok(sca(&[
+        "-q",
+        t.path().join("v0.10.0-store.sca").to_str().unwrap(),
+    ]));
+    assert_eq!(
+        fs::read(t.path().join("v0.10.0-store")).unwrap(),
+        fs::read(golden_file("v0.10.0-store.bin")).unwrap()
+    );
+}
+
+#[test]
+fn v0_10_0_transpose_archive_still_decodes() {
+    let t = Temp::new("g-transpose");
+    fs::copy(
+        golden_file("v0.10.0-transpose.sca"),
+        t.path().join("v0.10.0-transpose.sca"),
+    )
+    .unwrap();
+    ok(sca(&[
+        "-q",
+        t.path().join("v0.10.0-transpose.sca").to_str().unwrap(),
+    ]));
+    assert_eq!(
+        fs::read(t.path().join("v0.10.0-transpose/data.csv")).unwrap(),
+        fs::read(golden_file("v0.10.0-transpose-data.csv")).unwrap()
+    );
+}
+
+#[test]
+fn v0_10_0_delta_archive_still_decodes() {
+    let t = Temp::new("g-delta");
+    // The reference tree must be present, byte-identical to the one packed.
+    let base = t.path().join("delta-base");
+    fs::create_dir(&base).unwrap();
+    for f in ["a.txt", "b.txt"] {
+        fs::copy(golden_file(&format!("delta-base/{f}")), base.join(f)).unwrap();
+    }
+    fs::copy(
+        golden_file("v0.10.0-delta.sca"),
+        t.path().join("v0.10.0-delta.sca"),
+    )
+    .unwrap();
+    ok(sca(&[
+        "-q",
+        "--delta",
+        base.to_str().unwrap(),
+        t.path().join("v0.10.0-delta.sca").to_str().unwrap(),
+    ]));
+    for f in ["a.txt", "b.txt"] {
+        assert_eq!(
+            fs::read(t.path().join("v0.10.0-delta").join(f)).unwrap(),
+            fs::read(golden_file(&format!("delta-new/{f}"))).unwrap(),
+            "{f} differs after delta decode"
+        );
+    }
+}

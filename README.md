@@ -26,8 +26,9 @@ logs/ → logs.sca   balanced   2.0s   [zstd×1]
 compressor actually had to beat. When copies or a reference tree are involved,
 the `dedupe` and `delta` lines account for them first.
 
-Status: **v0.8 (alpha)**. The container is versioned; the policy and the native
-engine are the parts that will grow.
+Status: **0.10.0**. The v5 container is frozen: archives written by
+`sca 0.8.0` and later stay decodable by any future `sca`. The policy and the
+native engines are the parts that will grow.
 
 ## Build
 
@@ -36,7 +37,8 @@ cargo build --release
 ./target/release/sca --help
 ```
 
-MIT. No runtime dependencies. One static binary.
+MIT. Eight crates of dependencies, no external tools at runtime. One static
+binary.
 
 ## Usage
 

@@ -186,3 +186,141 @@ pub fn candidates(mode: crate::policy::Mode, has_dict: bool) -> Vec<Candidate> {
     }
     v
 }
+
+#[cfg(test)]
+mod golden {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// The engine payload contract, pinned by committed golden files in
+    /// tests/golden/engines/:
+    ///
+    /// - every engine's golden must decode to its input (the decode path of
+    ///   every archive ever written stays valid), and
+    /// - our own engines (cm, cm2) must also recompress byte-identically —
+    ///   "decodes bit-identically on every platform" is the promise.
+    ///
+    /// The inputs below are part of the contract: changing them changes what
+    /// the goldens mean. To regenerate on purpose (after a deliberate format
+    /// change, never casually):
+    ///
+    /// ```sh
+    /// cargo test -- --ignored write_engine_goldens
+    /// ```
+    fn golden_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/engines")
+    }
+
+    /// Deterministic log-shaped text, the shape the native engines like.
+    fn log_text(lines: usize) -> Vec<u8> {
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let mut out = Vec::new();
+        for _ in 0..lines {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let day = 1 + (x % 28);
+            let h = (x >> 8) % 24;
+            let m = (x >> 16) % 60;
+            let s = (x >> 24) % 60;
+            let svc = (x >> 32) % 16;
+            let rid = x ^ (x >> 32);
+            let ms = 1 + (x >> 40) % 900;
+            out.extend_from_slice(
+                format!(
+                    "2026-06-{day:02}T{h:02}:{m:02}:{s:02}Z  INFO  [svc-{svc:02}] request_id={rid:016x} method=GET path=/v1/things status=200 duration_ms={ms}\n"
+                )
+                .as_bytes(),
+            );
+        }
+        out
+    }
+
+    /// (engine, level, dict) per golden file. Levels are the ones the
+    /// policy actually uses.
+    fn specs() -> Vec<(Engine, i32, Option<Vec<u8>>)> {
+        vec![
+            (Engine::Lz4, 1, None),
+            (Engine::Zstd, 19, None),
+            (Engine::Xz, 9, None),
+            (Engine::Brotli, 11, None),
+            (Engine::ZstdDict, 19, Some(log_text(100))),
+            (Engine::Cm, 20, None),
+            (Engine::Cm2, 20, None),
+        ]
+    }
+
+    fn input(engine: Engine) -> Vec<u8> {
+        match engine {
+            Engine::Lz4 => log_text(120),
+            Engine::Zstd | Engine::Xz | Engine::Brotli => log_text(300),
+            Engine::ZstdDict => log_text(200),
+            Engine::Cm | Engine::Cm2 => log_text(150),
+            Engine::Store => unreachable!(),
+        }
+    }
+
+    fn file(engine: Engine) -> PathBuf {
+        golden_dir().join(format!("{}.bin", engine.name()))
+    }
+
+    #[test]
+    #[ignore]
+    fn write_engine_goldens() {
+        std::fs::create_dir_all(golden_dir()).unwrap();
+        for (engine, level, dict) in specs() {
+            let out = engine
+                .compress(&input(engine), level, dict.as_deref())
+                .unwrap();
+            std::fs::write(file(engine), &out).unwrap();
+            println!("{}: {} bytes", engine.name(), out.len());
+        }
+    }
+
+    #[test]
+    fn engine_ids_are_stable() {
+        let expect = [
+            ("store", 0u8),
+            ("lz4", 1),
+            ("zstd", 2),
+            ("xz", 3),
+            ("brotli", 4),
+            ("zstd+dict", 5),
+            ("cm", 6),
+            ("cm2", 7),
+        ];
+        for (name, id) in expect {
+            let e = Engine::from_id(id).unwrap_or_else(|| panic!("id {id}"));
+            assert_eq!(e.name(), name);
+        }
+        assert!(Engine::from_id(8).is_none());
+        assert!(Engine::from_id(255).is_none());
+    }
+
+    #[test]
+    fn every_engine_golden_decodes() {
+        for (engine, _level, dict) in specs() {
+            let bytes = std::fs::read(file(engine))
+                .unwrap_or_else(|e| panic!("{} golden: {e}", engine.name()));
+            let want = input(engine);
+            let got = engine
+                .decompress(&bytes, want.len(), dict.as_deref())
+                .unwrap_or_else(|e| panic!("{} decode: {e}", engine.name()));
+            assert_eq!(got, want, "{} golden decodes wrong", engine.name());
+        }
+    }
+
+    #[test]
+    fn own_engines_recompress_identically() {
+        for (engine, level, dict) in specs() {
+            if !matches!(engine, Engine::Cm | Engine::Cm2) {
+                continue;
+            }
+            let bytes = std::fs::read(file(engine)).unwrap();
+            let again = engine
+                .compress(&input(engine), level, dict.as_deref())
+                .unwrap();
+            assert_eq!(again, bytes, "{} output changed", engine.name());
+        }
+    }
+}
