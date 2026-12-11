@@ -7,16 +7,8 @@
 //! sca abc.sca         -> abc/           (decompress, no flags)
 //! ```
 
-mod archive;
-mod chunk;
-mod cm;
-mod cm2;
-mod container;
-mod delta;
-mod engines;
-mod fields;
-mod policy;
-mod progress;
+use sca_compress::human;
+use sca_compress::{archive, container, policy, progress};
 
 use anyhow::{Context, Result, bail};
 use policy::Mode;
@@ -498,21 +490,6 @@ fn ms(d: std::time::Duration) -> String {
         format!("{}ms", d.as_millis())
     } else {
         format!("{:.1}s", d.as_secs_f64())
-    }
-}
-
-fn human(n: u64) -> String {
-    const U: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = n as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i + 1 < U.len() {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{n} B")
-    } else {
-        format!("{v:.2} {}", U[i])
     }
 }
 

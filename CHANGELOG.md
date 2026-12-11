@@ -10,6 +10,10 @@ their entries summarize what each version introduced.
 - Golden files pin every engine's payload (`tests/golden/engines/`) and every
   reachable archive selection (store, cm2, transpose, delta), so the decode
   contract is checked against committed bytes, not regenerated output.
+- Lib/bin split: the decode paths live in the `sca-compress` library and are
+  reached by three cargo-fuzz targets (container header, engine payload,
+  delta apply) under `fuzz/`.
+- CI: fmt, clippy, tests, MSRV 1.99, fuzz smoke, and a release-build smoke.
 
 ## [0.10.0] - 2026-12-11
 

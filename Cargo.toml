@@ -9,6 +9,7 @@ repository = "https://github.com/riagentic/sca"
 authors = ["riagentic <262168319+riagentic@users.noreply.github.com>"]
 keywords = ["compression", "archive", "cli", "context-mixing", "deduplication"]
 categories = ["command-line-utilities", "compression"]
+exclude = ["fuzz"]
 
 # The binary users run and install is `sca`; the crates.io package is
 # `sca-compress` because the name `sca` belongs to another project there.
