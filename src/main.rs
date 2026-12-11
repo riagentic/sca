@@ -149,10 +149,10 @@ fn run() -> Result<i32> {
         bail!("{}: no such file or directory", path.display());
     }
 
-    if let Some(b) = &o.budget {
-        if !o.quiet {
-            eprintln!("note: --budget {b} is advisory in v0 (recorded, not enforced)");
-        }
+    if let Some(b) = &o.budget
+        && !o.quiet
+    {
+        eprintln!("note: --budget {b} is advisory in v0 (recorded, not enforced)");
     }
 
     if is_sca(path) {
@@ -182,25 +182,33 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
     }
 
     let t0 = Instant::now();
-    let (image, info) = archive::pack(
-        input,
-        &archive::Options {
-            mode: o.mode,
-            base: o.delta.clone(),
-            transform: !o.raw,
-            verbose: o.verbose && !o.quiet,
-            jobs: o.jobs,
-        },
-    )?;
-
+    let opts = archive::Options {
+        mode: o.mode,
+        base: o.delta.clone(),
+        transform: !o.raw,
+        verbose: o.verbose && !o.quiet,
+        jobs: o.jobs,
+        ..Default::default()
+    };
     let tmp = out.with_extension("sca.tmp");
-    std::fs::write(&tmp, &image).with_context(|| format!("write {}", tmp.display()))?;
+    let (image_len, info) = archive::pack_file(input, &opts, &tmp)?;
+    let enc = t0.elapsed();
+
+    // Never let an archive that cannot be decoded replace the output: check
+    // the bytes on disk, not the encoder's idea of them. The old output (if
+    // any) is still untouched until this passes.
+    if o.verify
+        && let Err(e) = archive::verify_file(&tmp, o.delta.as_deref(), false, o.jobs)
+    {
+        discard(&tmp);
+        return Err(e).context("post-write verification failed");
+    }
     if o.force && out.exists() {
         remove_any(&out)?;
     }
     std::fs::rename(&tmp, &out).with_context(|| format!("rename to {}", out.display()))?;
 
-    let ratio = info.raw as f64 / image.len() as f64;
+    let ratio = info.raw as f64 / image_len as f64;
     if !o.quiet {
         let engines = info
             .engines
@@ -213,7 +221,7 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
             input.display(),
             out.display(),
             o.mode.label(),
-            t0.elapsed(),
+            enc,
             engines,
             if info.dict > 0 {
                 format!("   dict {}", human(info.dict as u64))
@@ -224,7 +232,7 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
         println!(
             "  {} → {}   {:.1}×",
             human(info.raw),
-            human(image.len() as u64),
+            human(image_len),
             ratio
         );
 
@@ -311,10 +319,8 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
 }
 
 fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
-    let image = std::fs::read(input).with_context(|| format!("read {}", input.display()))?;
-
     if o.test {
-        let raw = archive::verify(&image, o.delta.as_deref(), o.verbose && !o.quiet, o.jobs)?;
+        let raw = archive::verify_file(input, o.delta.as_deref(), o.verbose && !o.quiet, o.jobs)?;
         if !o.quiet {
             println!("ok  {}  {} verified", input.display(), human(raw));
         }
@@ -322,7 +328,7 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
     }
 
     if o.list {
-        let (m, _) = container::decode_header(&image)?;
+        let m = archive::manifest(input)?;
         let mode = Mode::from_u8(m.mode).map(|m| m.label()).unwrap_or("?");
         println!(
             "{}  mode={} chunks={} segments={}",
@@ -349,33 +355,39 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
         .with_context(|| format!("{} does not end with .sca", input.display()))?;
     let out = input.with_file_name(name);
 
-    if out.exists() {
-        if !o.force {
-            bail!("{} already exists (use -f to overwrite)", out.display());
-        }
-        remove_any(&out)?;
+    if out.exists() && !o.force {
+        bail!("{} already exists (use -f to overwrite)", out.display());
     }
 
     let tmp = out.with_file_name(format!(".{name}.sca.tmp"));
-    if tmp.exists() {
-        remove_any(&tmp)?;
-    }
+    discard(&tmp);
 
-    let info = archive::unpack(
-        &image,
+    let info = match archive::unpack_file(
+        input,
         &tmp,
         o.delta.as_deref(),
         o.verbose && !o.quiet,
         o.jobs,
-    )?;
-    std::fs::rename(&tmp, &out).with_context(|| format!("rename to {}", out.display()))?;
+    ) {
+        Ok(info) => info,
+        Err(e) => {
+            discard(&tmp);
+            return Err(e);
+        }
+    };
 
-    if o.verify {
-        // Re-read the image, not the output: this proves the file can be
-        // decoded by a different process on a clean path.
-        archive::verify(&image, o.delta.as_deref(), false, o.jobs)
-            .context("post-write verification failed")?;
+    // Check the archive again before it replaces anything: a corrupt or
+    // truncated file must not cost the caller their previous output.
+    if o.verify
+        && let Err(e) = archive::verify_file(input, o.delta.as_deref(), false, o.jobs)
+    {
+        discard(&tmp);
+        return Err(e).context("post-write verification failed");
     }
+    if out.exists() {
+        remove_any(&out)?;
+    }
+    std::fs::rename(&tmp, &out).with_context(|| format!("rename to {}", out.display()))?;
 
     if !o.quiet {
         println!(
@@ -387,6 +399,17 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
         );
     }
     Ok(0)
+}
+
+/// Remove a temporary path if it exists, whatever kind it is.
+fn discard(p: &Path) {
+    if let Ok(md) = std::fs::symlink_metadata(p) {
+        let _ = if md.is_dir() {
+            std::fs::remove_dir_all(p)
+        } else {
+            std::fs::remove_file(p)
+        };
+    }
 }
 
 fn remove_any(p: &Path) -> Result<()> {
@@ -403,8 +426,8 @@ fn bench_one(path: &Path, _default: Mode) -> Result<()> {
     let modes = [Mode::Time, Mode::Balanced, Mode::Size];
     println!("{}", path.display());
     println!(
-        "  {:<9} {:>12} {:>12} {:>7} {:>9} {:>9}  {}",
-        "mode", "raw", "packed", "ratio", "enc", "dec", "engines"
+        "  {:<9} {:>12} {:>12} {:>7} {:>9} {:>9}  engines",
+        "mode", "raw", "packed", "ratio", "enc", "dec"
     );
     for mode in modes {
         let t0 = Instant::now();
@@ -416,6 +439,7 @@ fn bench_one(path: &Path, _default: Mode) -> Result<()> {
                 transform: true,
                 verbose: false,
                 jobs: None,
+                ..Default::default()
             },
         )?;
         let enc = t0.elapsed();

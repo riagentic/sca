@@ -184,7 +184,7 @@ pub fn apply(stream: &[u8], base: &[u8], out_len: usize) -> Result<Vec<u8>> {
                 if end > base.len() {
                     bail!("delta copy points past the reference region");
                 }
-                if out.len().checked_add(len).map_or(true, |n| n > out_len) {
+                if out.len().checked_add(len).is_none_or(|n| n > out_len) {
                     bail!("delta produces more bytes than the chunk holds");
                 }
                 out.extend_from_slice(&base[off..end]);
@@ -196,7 +196,7 @@ pub fn apply(stream: &[u8], base: &[u8], out_len: usize) -> Result<Vec<u8>> {
                 if end > stream.len() {
                     bail!("delta insert runs past the stream");
                 }
-                if out.len().checked_add(len).map_or(true, |n| n > out_len) {
+                if out.len().checked_add(len).is_none_or(|n| n > out_len) {
                     bail!("delta produces more bytes than the chunk holds");
                 }
                 out.extend_from_slice(&stream[p..end]);
@@ -315,6 +315,74 @@ mod tests {
         roundtrip(b"", b"reference");
         roundtrip(b"x", b"reference");
         roundtrip(b"short new", b"short old");
+    }
+
+    fn next(x: &mut u64) -> u64 {
+        *x ^= *x << 13;
+        *x ^= *x >> 7;
+        *x ^= *x << 17;
+        *x
+    }
+
+    /// Deterministic fuzz: random bases, then inserts, deletes, flips and
+    /// copied spans, with a random hint. Every stream must decode exactly and
+    /// a wrong output length must be an error, never a short read.
+    #[test]
+    fn generated_edits_roundtrip() {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        for case in 0..150 {
+            let n = 64 + (next(&mut x) % 20_000) as usize;
+            let mut base = Vec::with_capacity(n);
+            while base.len() < n {
+                base.push((next(&mut x) >> 33) as u8);
+            }
+
+            let mut new = base.clone();
+            for _ in 0..1 + next(&mut x) % 8 {
+                let at = if new.is_empty() {
+                    0
+                } else {
+                    (next(&mut x) as usize) % new.len()
+                };
+                match next(&mut x) % 4 {
+                    0 => {
+                        let len = 1 + (next(&mut x) as usize) % 500;
+                        let ins: Vec<u8> = (0..len).map(|_| (next(&mut x) >> 33) as u8).collect();
+                        new.splice(at..at, ins);
+                    }
+                    1 if !new.is_empty() => {
+                        let len = 1 + (next(&mut x) as usize) % 500;
+                        new.drain(at..(at + len).min(new.len()));
+                    }
+                    2 if !new.is_empty() => {
+                        let len = 1 + (next(&mut x) as usize) % 64;
+                        let end = (at + len).min(new.len());
+                        for b in &mut new[at..end] {
+                            *b ^= 0x5a;
+                        }
+                    }
+                    _ => {
+                        // Re-insert a span from the base, as a moved block.
+                        let len = 1 + (next(&mut x) as usize) % 800;
+                        let src = (next(&mut x) as usize) % base.len();
+                        let span = base[src..(src + len).min(base.len())].to_vec();
+                        new.splice(at..at, span);
+                    }
+                }
+            }
+
+            let hint = (next(&mut x) as usize) % base.len();
+            let s = encode(&new, &base, hint);
+            let got = apply(&s, &base, new.len()).unwrap();
+            assert_eq!(got, new, "case {case} failed to roundtrip");
+
+            if !new.is_empty() {
+                assert!(
+                    apply(&s, &base, new.len() - 1).is_err(),
+                    "case {case}: a wrong length must be an error"
+                );
+            }
+        }
     }
 
     #[test]

@@ -39,11 +39,7 @@ pub fn split(buf: &[u8]) -> Vec<usize> {
     for (i, &b) in buf.iter().enumerate() {
         h = (h << 1).wrapping_add(GEAR[b as usize]);
         let len = i + 1 - start;
-        if len >= MIN && (h & MASK) == 0 {
-            ends.push(i + 1);
-            start = i + 1;
-            h = 0;
-        } else if len >= MAX {
+        if len >= MAX || (len >= MIN && (h & MASK) == 0) {
             ends.push(i + 1);
             start = i + 1;
             h = 0;

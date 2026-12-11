@@ -385,7 +385,7 @@ pub fn decompress(src: &[u8], len: usize) -> Result<Vec<u8>> {
     let bits = *src
         .first()
         .ok_or_else(|| anyhow::anyhow!("cm: empty input"))? as usize;
-    if bits < 16 || bits > 24 {
+    if !(16..=24).contains(&bits) {
         bail!("cm: bad table size {bits}");
     }
     let src = &src[1..];

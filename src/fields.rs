@@ -28,7 +28,7 @@ pub fn detect(data: &[u8]) -> Option<u8> {
     if body.len() < 16 {
         return None;
     }
-    for d in [b',', b'\t', b'|', b';'] {
+    for d in *b",\t|;" {
         let k = count(body[0], d);
         if k < 3 {
             continue;
@@ -53,7 +53,7 @@ fn count(line: &[u8], d: u8) -> usize {
 }
 
 pub fn encode(data: &[u8], d: u8) -> Vec<u8> {
-    let trailing = data.len() > 0 && *data.last().unwrap() == b'\n';
+    let trailing = !data.is_empty() && *data.last().unwrap() == b'\n';
     let body = body_lines(data);
     let n = body.len();
     let k = body.first().map(|l| count(l, d)).unwrap_or(0);
@@ -117,11 +117,11 @@ pub fn decode(blob: &[u8]) -> Option<Vec<u8>> {
         if r > 0 {
             out.push(b'\n');
         }
-        for f in 0..k {
+        for (f, col) in cols.iter().enumerate().take(k) {
             if f > 0 {
                 out.push(d);
             }
-            out.extend_from_slice(cols[f][r]);
+            out.extend_from_slice(col[r]);
         }
     }
     if flags & TRAILING_NEWLINE != 0 {

@@ -24,9 +24,10 @@ use crate::policy::{Chooser, Mode, SAMPLE_BYTES};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const READ_BLOCK: usize = 8 << 20;
@@ -44,12 +45,17 @@ const ENGINE_MEM: u64 = 700 << 20;
 /// in parallel up front. Above it, segments are decoded per batch on demand,
 /// so memory stays bounded on archives larger than RAM.
 const PRELOAD_CAP: u64 = 1 << 30;
-/// Chunks are decoded in runs of at most this many bytes, so one huge file is
-/// still decoded in parallel without being held in memory all at once.
-const PREPARE_BATCH: usize = 512 << 20;
 /// Decoded segments kept across files: reuse (dedupe) is common, but the
 /// cache must not become a second copy of the output.
 const CHUNK_CACHE_CAP: usize = 512 << 20;
+/// Compressed segments kept in memory while packing. Past this, blobs are
+/// spooled next to the output and streamed into the archive, so a tree much
+/// larger than RAM still packs.
+const SPILL_CAP: u64 = 256 << 20;
+
+/// One compressed segment as a worker returns it: engine id, transform flag,
+/// zstd-19 baseline (bytes, measured?), stored bytes, compressed bytes.
+type SegmentOut = (u8, u8, Option<(u64, bool)>, u32, Vec<u8>);
 
 /// Grow a probe's size to the whole segment.
 fn scale(probe_len: usize, probe_bytes: usize, total: usize) -> u64 {
@@ -99,6 +105,9 @@ pub struct Options {
     pub verbose: bool,
     /// Worker threads; `None` means one per core, subject to a memory guard.
     pub jobs: Option<usize>,
+    /// Compressed bytes to hold before spooling to disk while writing an
+    /// archive file. `pack` keeps everything in memory and ignores it.
+    pub spill_cap: u64,
 }
 
 impl Default for Options {
@@ -109,6 +118,7 @@ impl Default for Options {
             transform: true,
             verbose: false,
             jobs: None,
+            spill_cap: SPILL_CAP,
         }
     }
 }
@@ -271,7 +281,7 @@ impl Builder {
             .and_then(|b| b.region(rel, off, bytes.len(), self.base_unnamed))
             .and_then(|(file, base_off, region)| {
                 let stream = delta::encode(bytes, &region, (off - base_off) as usize);
-                worth_diffing(&stream, bytes).then(|| (file, base_off, region.len(), stream))
+                worth_diffing(&stream, bytes).then_some((file, base_off, region.len(), stream))
             });
         if let Some((file, base_off, base_len, stream)) = diff {
             let src = self.sources.len() as u32;
@@ -342,6 +352,26 @@ fn read_range(path: &Path, off: u64, len: usize) -> Result<Vec<u8>> {
     Ok(v)
 }
 
+/// Read exactly `len` bytes at `off` from an open file. On Unix this is a
+/// positional read, so the cursor is untouched and parallel readers can share
+/// one handle without locking each other out.
+fn read_at(f: &File, path: &Path, off: u64, len: usize) -> Result<Vec<u8>> {
+    let mut buf = vec![0u8; len];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        f.read_exact_at(&mut buf, off)
+            .with_context(|| format!("read {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let mut g: &File = f;
+        g.seek(SeekFrom::Start(off))?;
+        g.read_exact(&mut buf)?;
+    }
+    Ok(buf)
+}
+
 /// Feed every content-defined chunk of a file to `f`, in order.
 fn stream_chunks<F>(path: &Path, hasher: &mut blake3::Hasher, mut f: F) -> Result<u64>
 where
@@ -406,7 +436,7 @@ fn walk(dir: &Path, prefix: &str, b: &mut Builder, entries: &mut Vec<Entry>) -> 
     let mut names: Vec<_> = fs::read_dir(dir)
         .with_context(|| format!("read dir {}", dir.display()))?
         .collect::<std::io::Result<Vec<_>>>()?;
-    names.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    names.sort_by_key(|a| a.file_name());
 
     let mut raw = 0u64;
     for de in names {
@@ -504,7 +534,7 @@ fn spread(n: usize, k: usize) -> Vec<usize> {
 fn base_files(root: &Path) -> Result<Vec<(String, PathBuf)>> {
     fn go(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
         let mut names: Vec<_> = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
-        names.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        names.sort_by_key(|a| a.file_name());
         for de in names {
             let name = de.file_name();
             let name = name.to_string_lossy();
@@ -584,7 +614,9 @@ fn build_base(root: &Path) -> Result<(BaseIndex, bool)> {
     ))
 }
 
-fn base_reader(root: &Path) -> Result<Vec<PathBuf>> {
+/// Open the reference tree and identify it in one pass: the hash names the
+/// base, and the paths are needed again for every base chunk read.
+fn base_reader(root: &Path) -> Result<(Vec<PathBuf>, [u8; 32])> {
     let files = base_files(root)?;
     let mut hasher = blake3::Hasher::new();
     for (rel, path) in &files {
@@ -597,23 +629,8 @@ fn base_reader(root: &Path) -> Result<Vec<PathBuf>> {
             Ok(())
         })?;
     }
-    Ok(files.into_iter().map(|(_, p)| p).collect::<Vec<_>>())
-}
-
-fn base_identity(root: &Path) -> Result<[u8; 32]> {
-    let files = base_files(root)?;
-    let mut hasher = blake3::Hasher::new();
-    for (rel, path) in &files {
-        hasher.update(rel.as_bytes());
-        hasher.update(&[0u8]);
-        let mut content = blake3::Hasher::new();
-        stream_chunks(path, &mut content, |_, bytes| {
-            hasher.update(&(bytes.len() as u64).to_le_bytes());
-            hasher.update(bytes);
-            Ok(())
-        })?;
-    }
-    Ok(*hasher.finalize().as_bytes())
+    let paths = files.into_iter().map(|(_, p)| p).collect();
+    Ok((paths, *hasher.finalize().as_bytes()))
 }
 
 /// Bytes the OS says are available without swapping. Used only to size the
@@ -632,8 +649,142 @@ fn available_memory() -> Option<u64> {
     None
 }
 
-/// Build a complete `.sca` image in memory.
+/// A spool file for compressed segments, removed when it goes out of scope.
+struct Spool {
+    file: File,
+    path: PathBuf,
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Create a spool file without ever truncating one that already exists (it
+/// could be somebody's data): try `name.blobs.tmp`, then numbered variants.
+fn create_spool(base: &Path) -> Result<Spool> {
+    for n in 0..100 {
+        let path = if n == 0 {
+            base.with_extension("blobs.tmp")
+        } else {
+            base.with_extension(format!("{n}.blobs.tmp"))
+        };
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok(Spool { file, path }),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("create {}", path.display())),
+        }
+    }
+    bail!("cannot find a free spool name next to {}", base.display())
+}
+
+/// Where compressed segments wait while the manifest is being built. The
+/// manifest has to come first in the file, but its contents (segment lengths)
+/// are only known after compression, so blobs are spooled until then.
+struct BlobSink {
+    cap: u64,
+    path: Option<PathBuf>,
+    mem: Vec<Vec<u8>>,
+    spool: Option<Spool>,
+    len: u64,
+}
+
+impl BlobSink {
+    fn memory() -> Self {
+        Self {
+            cap: u64::MAX,
+            path: None,
+            mem: Vec::new(),
+            spool: None,
+            len: 0,
+        }
+    }
+
+    fn spilling(cap: u64, path: PathBuf) -> Self {
+        Self {
+            cap,
+            path: Some(path),
+            ..Self::memory()
+        }
+    }
+
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn put(&mut self, blob: &[u8]) -> Result<()> {
+        if self.spool.is_none() && self.len.saturating_add(blob.len() as u64) > self.cap {
+            let base = self
+                .path
+                .as_ref()
+                .expect("a spilling sink has a spool path");
+            let mut spool = create_spool(base)?;
+            for b in self.mem.drain(..) {
+                spool.file.write_all(&b)?;
+            }
+            self.spool = Some(spool);
+        }
+        match &mut self.spool {
+            Some(s) => s.file.write_all(blob)?,
+            None => self.mem.push(blob.to_vec()),
+        }
+        self.len += blob.len() as u64;
+        Ok(())
+    }
+
+    fn copy_to(&mut self, w: &mut impl Write) -> Result<()> {
+        match &mut self.spool {
+            Some(s) => {
+                s.file.flush()?;
+                let mut f = File::open(&s.path)?;
+                std::io::copy(&mut f, w)?;
+            }
+            None => {
+                for b in &self.mem {
+                    w.write_all(b)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Build a complete `.sca` image in memory. Tests and `bench` use this; the
+/// CLI writes straight to a file with [`pack_file`], so a large tree does not
+/// have to fit in RAM twice.
 pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
+    let mut sink = BlobSink::memory();
+    let (header, info) = pack_to(input, o, &mut sink)?;
+    let mut image = Vec::with_capacity(header.len() + sink.len() as usize);
+    image.extend_from_slice(&header);
+    sink.copy_to(&mut image)?;
+    Ok((image, info))
+}
+
+/// Pack straight to `dest`. Compressed segments are spooled to a sibling file
+/// once they pass `o.spill_cap`, so the archive itself is never held in memory.
+/// Returns the image length and the receipt data.
+pub fn pack_file(input: &Path, o: &Options, dest: &Path) -> Result<(u64, PackInfo)> {
+    let result = (|| {
+        let mut sink = BlobSink::spilling(o.spill_cap, dest.to_path_buf());
+        let (header, info) = pack_to(input, o, &mut sink)?;
+        let image_len = header.len() as u64 + sink.len();
+        let file = File::create(dest).with_context(|| format!("create {}", dest.display()))?;
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
+        out.write_all(&header)?;
+        sink.copy_to(&mut out)?;
+        out.flush()
+            .with_context(|| format!("write {}", dest.display()))?;
+        Ok((image_len, info))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    result
+}
+
+fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, PackInfo)> {
     let md =
         fs::symlink_metadata(input).with_context(|| format!("cannot read {}", input.display()))?;
     let root_is_dir = md.is_dir();
@@ -648,10 +799,9 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
         b.base_unnamed = single && !root_is_dir;
     }
     let mut entries = Vec::new();
-    let raw;
 
-    if root_is_dir {
-        raw = walk(input, "", &mut b, &mut entries)?;
+    let raw = if root_is_dir {
+        walk(input, "", &mut b, &mut entries)?
     } else if md.file_type().is_symlink() {
         let target = fs::read_link(input)?;
         let bytes = target.as_os_str().as_encoded_bytes();
@@ -669,7 +819,7 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
             hash: hash8(bytes),
             chunks: vec![id],
         });
-        raw = bytes.len() as u64;
+        bytes.len() as u64
     } else {
         let name = input
             .file_name()
@@ -694,8 +844,8 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
             hash,
             chunks: ids,
         });
-        raw = size;
-    }
+        size
+    };
 
     entries.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
 
@@ -752,10 +902,10 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     for i in spread(tasks.len(), CALIBRATION_SAMPLES) {
         let mut all = Vec::new();
         for &id in &tasks[i] {
-            if let ChunkRec::Seg { src, .. } = b.chunks[id as usize] {
-                if let Ok(v) = b.sources[src as usize].bytes() {
-                    all.extend_from_slice(&v);
-                }
+            if let ChunkRec::Seg { src, .. } = b.chunks[id as usize]
+                && let Ok(v) = b.sources[src as usize].bytes()
+            {
+                all.extend_from_slice(&v);
             }
         }
         cal.push(crate::policy::sample(&all));
@@ -801,201 +951,7 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
         .num_threads(threads)
         .build()
         .context("cannot start worker pool")?;
-    let results: Vec<Result<(u8, u8, Option<(u64, bool)>, u32, Vec<u8>)>> = pool.install(|| {
-        tasks
-            .par_iter()
-            .enumerate()
-            .map(|(i, ids)| {
-                let mut data = Vec::new();
-                // Chunks stored as deltas are not the bytes that arrived, so
-                // the reported baseline is measured on the originals instead.
-                let mut raw_data: Option<Vec<u8>> = None;
-                for &id in ids {
-                    if let ChunkRec::Seg { src, .. } = b.chunks[id as usize] {
-                        let s = &b.sources[src as usize];
-                        let v = s.bytes()?;
-                        data.extend_from_slice(&v);
-                        match &s.orig {
-                            Some(o) => {
-                                let rd = raw_data
-                                    .get_or_insert_with(|| data[..data.len() - v.len()].to_vec());
-                                rd.extend_from_slice(o);
-                            }
-                            None => {
-                                if let Some(rd) = raw_data.as_mut() {
-                                    rd.extend_from_slice(&v);
-                                }
-                            }
-                        }
-                    }
-                }
-                let raw_all: &[u8] = raw_data.as_deref().unwrap_or(&data);
-                // What `tar | zstd -19` would see: the bytes as they arrived,
-                // before any transform. On a small segment the baseline is
-                // measured whole (in parallel, so it costs no wall time); on a
-                // large one it is estimated from a probe.
-                let raw_len = raw_all.len();
-                let exact = raw_len <= BASELINE_EXACT;
-                let raw_probe = if o.mode == Mode::Time {
-                    Vec::new()
-                } else {
-                    crate::policy::sample(raw_all)
-                };
-                let raw_copy = if o.mode != Mode::Time && exact {
-                    Some(raw_all.to_vec())
-                } else {
-                    None
-                };
-
-                // Transpose the whole segment, not one file: columns only pay
-                // off when many records share a shape.
-                let mut transform = 0u8;
-                if o.transform {
-                    if let Some(d) = fields::detect(&data) {
-                        let t = fields::encode(&data, d);
-                        if worth_transposing(&data, &t) {
-                            data = t;
-                            transform = 1;
-                        }
-                    }
-                }
-                // A transposed blob is column-major, so the default probe
-                // (two contiguous windows) would judge every engine on one
-                // field. Probe across columns instead.
-                let probe = if transform == 0 {
-                    crate::policy::sample(&data)
-                } else {
-                    fields::sample(&data, SAMPLE_BYTES)
-                        .unwrap_or_else(|| crate::policy::sample(&data))
-                };
-                let mut stored = data.len();
-
-                // The reported baseline is zstd-19 on the raw bytes, exactly
-                // what `tar | zstd -19` would compress. The safety net runs on
-                // the bytes actually handed to the engine, which differ under
-                // a transform.
-                let zprobe = if o.mode == Mode::Time {
-                    None
-                } else {
-                    crate::engines::zstd19(&probe).ok().map(|v| v.len())
-                };
-                let raw_zprobe = if o.mode == Mode::Time {
-                    None
-                } else {
-                    crate::engines::zstd19(&raw_probe).ok().map(|v| v.len())
-                };
-
-                let mut pick;
-                let mut zsafe: Option<Vec<u8>> = None;
-                let mut zraw: Option<Vec<u8>> = None;
-                if o.mode == Mode::Time {
-                    let (cand, _) = chooser.pick_on(&data, &probe);
-                    pick = chooser.compress_with(&data, cand);
-                } else if o.mode == Mode::Size {
-                    // `compress_all` already runs zstd on these bytes, so the
-                    // safety net needs nothing extra; the baseline still wants
-                    // the untransformed bytes.
-                    let raw = raw_copy.as_deref().unwrap_or(&data);
-                    let (p, z) = rayon::join(
-                        || chooser.compress_all(&data),
-                        || {
-                            if exact {
-                                crate::engines::zstd19(raw).ok()
-                            } else {
-                                None
-                            }
-                        },
-                    );
-                    pick = p;
-                    zraw = z;
-                } else {
-                    let (cand, cand_probe) = chooser.pick_on(&data, &probe);
-                    // `zstd` only runs for real when it may win: always on a
-                    // small segment, otherwise when its probe looks cheaper.
-                    let suspect = zprobe.map_or(false, |z| z < cand_probe);
-                    let run_safe = exact || suspect;
-                    let raw = raw_copy.as_deref().unwrap_or(&data);
-                    let (p, (safe, r)) = rayon::join(
-                        || chooser.compress_with(&data, cand),
-                        || {
-                            if transform == 0 && exact {
-                                // Same bytes as the engine sees, so one run
-                                // serves as both safety net and baseline.
-                                let z = crate::engines::zstd19(&data).ok();
-                                (z.clone(), z)
-                            } else {
-                                rayon::join(
-                                    || {
-                                        if run_safe {
-                                            crate::engines::zstd19(&data).ok()
-                                        } else {
-                                            None
-                                        }
-                                    },
-                                    || {
-                                        if exact {
-                                            crate::engines::zstd19(raw).ok()
-                                        } else {
-                                            None
-                                        }
-                                    },
-                                )
-                            }
-                        },
-                    );
-                    pick = p;
-                    zsafe = safe;
-                    zraw = r;
-                }
-                let baseline = match &zraw {
-                    Some(z) => Some((z.len() as u64, true)),
-                    None => raw_zprobe.map(|z| (scale(z, raw_probe.len(), raw_len), false)),
-                };
-                // The archive is never larger than zstd-19 on the same bytes:
-                // if it won, store its output and drop the transform.
-                // `zsafe` holds zstd on the bytes the engine was given, so it
-                // only wins with the transform kept; `zraw` holds raw bytes.
-                let mut best_z: Option<(Vec<u8>, bool)> = zsafe.map(|z| (z, false));
-                if let Some(z) = zraw.take() {
-                    if best_z.as_ref().map_or(true, |(b, _)| z.len() < b.len()) {
-                        best_z = Some((z, true));
-                    }
-                }
-                if let Some((z, raw)) = best_z {
-                    if z.len() < pick.1.len() {
-                        pick = (Engine::Zstd, z);
-                        if raw {
-                            transform = 0;
-                            stored = raw_len;
-                        }
-                    }
-                }
-                if o.verbose {
-                    eprintln!(
-                        "  seg {:>4}/{}  {:>9} → {:>9}  {}{}{}",
-                        i + 1,
-                        tasks.len(),
-                        crate::human(stored as u64),
-                        crate::human(pick.1.len() as u64),
-                        pick.0.name().to_string(),
-                        if transform == 1 { "  +transpose" } else { "" },
-                        match baseline {
-                            Some((b, exact)) => format!(
-                                "  (zstd-19 {}{})",
-                                if exact { "" } else { "≈ " },
-                                crate::human(b)
-                            ),
-                            None => String::new(),
-                        }
-                    );
-                }
-                Ok((pick.0 as u8, transform, baseline, stored as u32, pick.1))
-            })
-            .collect()
-    });
-
     let mut segments = Vec::with_capacity(tasks.len());
-    let mut blobs: Vec<Vec<u8>> = Vec::with_capacity(tasks.len());
     let mut offset = 0u64;
     let mut hist: HashMap<&'static str, usize> = HashMap::new();
     let mut new_bytes = 0u64;
@@ -1005,31 +961,271 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     } else {
         Some((0, true))
     };
-    for (r, ids) in results.into_iter().zip(&tasks) {
-        let (engine, transform, base, stored, out) = r?;
-        let orig: u32 = ids.iter().map(|&id| b.chunks[id as usize].len()).sum();
-        new_bytes += orig as u64;
-        if transform != 0 {
-            transposed.0 += 1;
-            transposed.1 += orig as u64;
-        }
-        baseline = match (baseline, base) {
-            (Some((acc, exact)), Some((n, e))) => Some((acc + n, exact && e)),
-            _ => None,
-        };
-        *hist
-            .entry(Engine::from_id(engine).unwrap().name())
-            .or_default() += 1;
-        segments.push(Segment {
-            orig_len: orig,
-            stored_len: stored,
-            comp_len: out.len() as u32,
-            engine,
-            transform,
-            offset,
+    // Compress a memory-sized wave of segments at a time: its blobs are
+    // written to the sink and dropped before the next wave starts, so packing
+    // never holds the whole archive.
+    for (wave_index, wave) in tasks.chunks(threads).enumerate() {
+        let results: Vec<Result<SegmentOut>> = pool.install(|| {
+            wave.par_iter()
+                .enumerate()
+                .map(|(j, ids)| {
+                    let i = wave_index * threads + j;
+                    let mut data = Vec::new();
+                    // Chunks stored as deltas are not the bytes that arrived, so
+                    // the reported baseline is measured on the originals instead.
+                    let mut raw_data: Option<Vec<u8>> = None;
+                    for &id in ids {
+                        if let ChunkRec::Seg { src, .. } = b.chunks[id as usize] {
+                            let s = &b.sources[src as usize];
+                            let v = s.bytes()?;
+                            data.extend_from_slice(&v);
+                            match &s.orig {
+                                Some(o) => {
+                                    let rd = raw_data.get_or_insert_with(|| {
+                                        data[..data.len() - v.len()].to_vec()
+                                    });
+                                    rd.extend_from_slice(o);
+                                }
+                                None => {
+                                    if let Some(rd) = raw_data.as_mut() {
+                                        rd.extend_from_slice(&v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let raw_all: &[u8] = raw_data.as_deref().unwrap_or(&data);
+                    // What `tar | zstd -19` would see: the bytes as they arrived,
+                    // before any transform. On a small segment the baseline is
+                    // measured whole (in parallel, so it costs no wall time); on a
+                    // large one it is estimated from a probe.
+                    let raw_len = raw_all.len();
+                    let exact = raw_len <= BASELINE_EXACT;
+                    let raw_probe = if o.mode == Mode::Time {
+                        Vec::new()
+                    } else {
+                        crate::policy::sample(raw_all)
+                    };
+                    let raw_copy = if o.mode != Mode::Time && exact {
+                        Some(raw_all.to_vec())
+                    } else {
+                        None
+                    };
+
+                    // Transpose the whole segment, not one file: columns only pay
+                    // off when many records share a shape.
+                    let mut transform = 0u8;
+                    if o.transform
+                        && let Some(d) = fields::detect(&data)
+                    {
+                        let t = fields::encode(&data, d);
+                        if worth_transposing(&data, &t) {
+                            data = t;
+                            transform = 1;
+                        }
+                    }
+                    // A transposed blob is column-major, so the default probe
+                    // (two contiguous windows) would judge every engine on one
+                    // field. Probe across columns instead.
+                    let probe = if transform == 0 {
+                        crate::policy::sample(&data)
+                    } else {
+                        fields::sample(&data, SAMPLE_BYTES)
+                            .unwrap_or_else(|| crate::policy::sample(&data))
+                    };
+                    let mut stored = data.len();
+
+                    // The reported baseline is zstd-19 on the raw bytes, exactly
+                    // what `tar | zstd -19` would compress. The safety net runs on
+                    // the bytes actually handed to the engine, which differ under
+                    // a transform.
+                    let zprobe = if o.mode == Mode::Time {
+                        None
+                    } else {
+                        crate::engines::zstd19(&probe).ok().map(|v| v.len())
+                    };
+                    let raw_zprobe = if o.mode == Mode::Time {
+                        None
+                    } else {
+                        crate::engines::zstd19(&raw_probe).ok().map(|v| v.len())
+                    };
+
+                    let mut pick;
+                    let mut zsafe: Option<Vec<u8>> = None;
+                    let mut zraw: Option<Vec<u8>> = None;
+                    if o.mode == Mode::Time {
+                        let (cand, _) = chooser.pick_on(&data, &probe);
+                        pick = if cand.engine == Engine::Store {
+                            (Engine::Store, std::mem::take(&mut data))
+                        } else {
+                            chooser.compress_with(&data, cand)
+                        };
+                    } else if o.mode == Mode::Size {
+                        // `compress_all` already runs zstd on these bytes, so the
+                        // safety net needs nothing extra; the baseline still wants
+                        // the untransformed bytes.
+                        let raw = raw_copy.as_deref().unwrap_or(&data);
+                        let (p, z) = rayon::join(
+                            || chooser.compress_all(&data),
+                            || {
+                                if exact {
+                                    crate::engines::zstd19(raw).ok()
+                                } else {
+                                    None
+                                }
+                            },
+                        );
+                        pick = p;
+                        zraw = z;
+                    } else {
+                        let (cand, cand_probe) = chooser.pick_on(&data, &probe);
+                        // `zstd` only runs for real when it may win: always on a
+                        // small segment, otherwise when its probe looks cheaper.
+                        let suspect = zprobe.is_some_and(|z| z < cand_probe);
+                        let run_safe = exact || suspect;
+                        let raw = raw_copy.as_deref().unwrap_or(&data);
+                        let (p, (safe, r)) = rayon::join(
+                            || chooser.compress_with(&data, cand),
+                            || {
+                                if transform == 0 && exact {
+                                    // Same bytes as the engine sees, so one run
+                                    // serves as both safety net and baseline.
+                                    let z = crate::engines::zstd19(&data).ok();
+                                    (z.clone(), z)
+                                } else {
+                                    rayon::join(
+                                        || {
+                                            if run_safe {
+                                                crate::engines::zstd19(&data).ok()
+                                            } else {
+                                                None
+                                            }
+                                        },
+                                        || {
+                                            if exact {
+                                                crate::engines::zstd19(raw).ok()
+                                            } else {
+                                                None
+                                            }
+                                        },
+                                    )
+                                }
+                            },
+                        );
+                        pick = p;
+                        zsafe = safe;
+                        zraw = r;
+                    }
+                    let mut baseline = match &zraw {
+                        Some(z) => Some((z.len() as u64, true)),
+                        None => raw_zprobe.map(|z| (scale(z, raw_probe.len(), raw_len), false)),
+                    };
+                    // The archive is never larger than zstd-19 on the same bytes:
+                    // if it won, store its output and drop the transform.
+                    // `zsafe` holds zstd on the bytes the engine was given, so it
+                    // only wins with the transform kept; `zraw` holds raw bytes.
+                    let mut best_z: Option<(Vec<u8>, bool)> = zsafe.map(|z| (z, false));
+                    if let Some(z) = zraw.take()
+                        && best_z.as_ref().is_none_or(|(b, _)| z.len() < b.len())
+                    {
+                        best_z = Some((z, true));
+                    }
+                    if let Some((z, raw)) = best_z
+                        && z.len() < pick.1.len()
+                    {
+                        pick = (Engine::Zstd, z);
+                        if raw {
+                            transform = 0;
+                            stored = raw_len;
+                        }
+                    }
+                    // A stored segment already is its bytes: hand them
+                    // over instead of holding a second copy while the rest
+                    // of the segment finishes.
+                    if pick.0 == Engine::Store {
+                        if !data.is_empty() {
+                            pick.1 = std::mem::take(&mut data);
+                        }
+                    } else if !exact
+                        && o.mode != Mode::Time
+                        && matches!(pick.0, Engine::Xz | Engine::Brotli | Engine::Cm)
+                    {
+                        // Above the measured-baseline size the estimate can
+                        // be close but not exact. When it says zstd-19 could
+                        // beat the winner, run it for real rather than ship
+                        // an archive that loses to the baseline.
+                        // Incompressible data picks store or zstd-1, so this
+                        // never spends minutes of zstd-19 on random bytes.
+                        // The raw bytes are gone if the segment was
+                        // transposed and no copy was kept.
+                        let raw_now: Option<&[u8]> =
+                            raw_data
+                                .as_deref()
+                                .or(if transform == 0 { Some(&data) } else { None });
+                        if let (Some((est, _)), Some(raw_now)) = (baseline, raw_now) {
+                            let size = pick.1.len() as u64;
+                            if est <= size + size / 50
+                                && let Ok(z) = crate::engines::zstd19(raw_now)
+                            {
+                                let zlen = z.len() as u64;
+                                baseline = Some((zlen, true));
+                                if z.len() < pick.1.len() {
+                                    pick = (Engine::Zstd, z);
+                                    transform = 0;
+                                    stored = raw_len;
+                                }
+                            }
+                        }
+                    }
+                    if o.verbose {
+                        eprintln!(
+                            "  seg {:>4}/{}  {:>9} → {:>9}  {}{}{}",
+                            i + 1,
+                            tasks.len(),
+                            crate::human(stored as u64),
+                            crate::human(pick.1.len() as u64),
+                            pick.0.name(),
+                            if transform == 1 { "  +transpose" } else { "" },
+                            match baseline {
+                                Some((b, exact)) => format!(
+                                    "  (zstd-19 {}{})",
+                                    if exact { "" } else { "≈ " },
+                                    crate::human(b)
+                                ),
+                                None => String::new(),
+                            }
+                        );
+                    }
+                    Ok((pick.0 as u8, transform, baseline, stored as u32, pick.1))
+                })
+                .collect()
         });
-        offset += out.len() as u64;
-        blobs.push(out);
+        for (r, ids) in results.into_iter().zip(wave) {
+            let (engine, transform, base, stored, out) = r?;
+            let orig: u32 = ids.iter().map(|&id| b.chunks[id as usize].len()).sum();
+            new_bytes += orig as u64;
+            if transform != 0 {
+                transposed.0 += 1;
+                transposed.1 += orig as u64;
+            }
+            baseline = match (baseline, base) {
+                (Some((acc, exact)), Some((n, e))) => Some((acc + n, exact && e)),
+                _ => None,
+            };
+            *hist
+                .entry(Engine::from_id(engine).unwrap().name())
+                .or_default() += 1;
+            segments.push(Segment {
+                orig_len: orig,
+                stored_len: stored,
+                comp_len: out.len() as u32,
+                engine,
+                transform,
+                offset,
+            });
+            offset += out.len() as u64;
+            sink.put(&out)?;
+        }
     }
 
     let mut from_base_bytes = 0u64;
@@ -1098,11 +1294,6 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     };
 
     let header = container::encode_header(&manifest);
-    let mut image = Vec::with_capacity(header.len() + offset as usize);
-    image.extend_from_slice(&header);
-    for blob in blobs {
-        image.extend_from_slice(&blob);
-    }
 
     let mut engines: Vec<(String, usize)> =
         hist.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
@@ -1121,23 +1312,35 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
         engines,
         dict: manifest.dict.as_ref().map(|d| d.len()).unwrap_or(0),
     };
-    Ok((image, info))
+    Ok((header, info))
 }
 
-/// Decode an image and write it to `dest`.
-pub fn unpack(
-    image: &[u8],
+/// Decode an archive file without reading the whole image into memory.
+pub fn unpack_file(
+    path: &Path,
     dest: &Path,
     base: Option<&Path>,
     verbose: bool,
     jobs: Option<usize>,
 ) -> Result<UnpackInfo> {
     let t0 = Instant::now();
-    let (m, data) = split(image)?;
+    let (m, blobs) = open_image(path)?;
+    unpack_blobs(blobs, m, dest, base, verbose, jobs, t0)
+}
+
+fn unpack_blobs(
+    blobs: Blobs<'_>,
+    m: Manifest,
+    dest: &Path,
+    base: Option<&Path>,
+    verbose: bool,
+    jobs: Option<usize>,
+    t0: Instant,
+) -> Result<UnpackInfo> {
     let base = open_base(&m, base)?;
     // Decode the data before creating anything, so a corrupt archive never
     // leaves a half-written tree behind.
-    let mut cache = ChunkCache::new(data, &m, base, verbose, jobs)?;
+    let mut cache = ChunkCache::new(blobs, &m, base, verbose, jobs)?;
 
     // An archive of one file decodes to `dest` itself, not to a directory that
     // holds it: `sca notes.txt` then `sca notes.txt.sca -f` round-trips.
@@ -1231,7 +1434,7 @@ pub fn unpack(
     })
 }
 
-/// Verify an image without writing anything.
+/// Verify an in-memory image without writing anything.
 pub fn verify(
     image: &[u8],
     base: Option<&Path>,
@@ -1239,8 +1442,29 @@ pub fn verify(
     jobs: Option<usize>,
 ) -> Result<u64> {
     let (m, data) = split(image)?;
+    verify_blobs(Blobs::Memory { data }, m, base, verbose, jobs)
+}
+
+/// Verify an archive file, reading only its manifest and segments.
+pub fn verify_file(
+    path: &Path,
+    base: Option<&Path>,
+    verbose: bool,
+    jobs: Option<usize>,
+) -> Result<u64> {
+    let (m, blobs) = open_image(path)?;
+    verify_blobs(blobs, m, base, verbose, jobs)
+}
+
+fn verify_blobs(
+    blobs: Blobs<'_>,
+    m: Manifest,
+    base: Option<&Path>,
+    verbose: bool,
+    jobs: Option<usize>,
+) -> Result<u64> {
     let base = open_base(&m, base)?;
-    let mut cache = ChunkCache::new(data, &m, base, verbose, jobs)?;
+    let mut cache = ChunkCache::new(blobs, &m, base, verbose, jobs)?;
     let mut raw = 0u64;
     for e in m.entries.iter().filter(|e| e.kind == KIND_FILE) {
         let mut hasher = blake3::Hasher::new();
@@ -1267,15 +1491,16 @@ fn open_base(m: &Manifest, given: Option<&Path>) -> Result<Option<BaseReader>> {
     let Some(root) = given else {
         bail!("this archive is a delta against \"{name}\"; pass --delta <reference>");
     };
-    let got = base_identity(root)?;
-    if &got != want {
+    let (files, got) = base_reader(root)?;
+    if got != *want {
         bail!(
             "reference \"{}\" does not match the archive (content hash differs)",
             root.display()
         );
     }
     Ok(Some(BaseReader {
-        files: base_reader(root)?,
+        files,
+        handles: Mutex::new(Vec::new()),
     }))
 }
 
@@ -1288,6 +1513,96 @@ fn split(image: &[u8]) -> Result<(Manifest, &[u8])> {
         bail!("truncated data region");
     }
     Ok((m, &image[data_start..data_end]))
+}
+
+/// Where the compressed segment bytes live: already in memory (`unpack` on a
+/// slice, tests), or in the archive file, read on demand (`unpack_file`).
+enum Blobs<'a> {
+    Memory {
+        data: &'a [u8],
+    },
+    File {
+        file: File,
+        path: PathBuf,
+        start: u64,
+        len: u64,
+    },
+}
+
+impl Blobs<'_> {
+    fn len(&self) -> u64 {
+        match self {
+            Blobs::Memory { data } => data.len() as u64,
+            Blobs::File { len, .. } => *len,
+        }
+    }
+
+    fn read(&self, off: u64, len: usize) -> Result<Vec<u8>> {
+        let end = off.checked_add(len as u64).context("segment overflow")?;
+        if end > self.len() {
+            bail!("segment points outside the data region");
+        }
+        match self {
+            Blobs::Memory { data } => Ok(data[off as usize..end as usize].to_vec()),
+            Blobs::File {
+                file, path, start, ..
+            } => read_at(file, path, start + off, len),
+        }
+    }
+}
+
+/// Read the manifest without touching the data region. `file_len` bounds the
+/// allocation, so a tiny file cannot claim a huge manifest.
+fn read_header_parts(f: &File, file_len: u64) -> Result<(Manifest, u64)> {
+    let mut r: &File = f;
+    let mut fixed = [0u8; 28];
+    r.read_exact(&mut fixed).context("truncated header")?;
+    if &fixed[..4] != container::MAGIC {
+        bail!("not an sca file (bad magic)");
+    }
+    let comp_len = u32::from_le_bytes([fixed[20], fixed[21], fixed[22], fixed[23]]) as usize;
+    if comp_len > (1 << 30) {
+        bail!("absurd manifest");
+    }
+    if 28 + comp_len as u64 + 32 > file_len {
+        bail!("truncated manifest");
+    }
+    let mut rest = vec![0u8; comp_len + 32];
+    r.read_exact(&mut rest).context("truncated manifest")?;
+    let mut buf = fixed.to_vec();
+    buf.extend_from_slice(&rest);
+    let (m, data_start) = container::decode_header(&buf)?;
+    Ok((m, data_start as u64))
+}
+
+/// Read only the manifest of an archive file (`--list`).
+pub fn manifest(path: &Path) -> Result<Manifest> {
+    let f = File::open(path).with_context(|| format!("read {}", path.display()))?;
+    let file_len = f.metadata()?.len();
+    Ok(read_header_parts(&f, file_len)?.0)
+}
+
+/// Open an archive file and locate its data region.
+fn open_image(path: &Path) -> Result<(Manifest, Blobs<'static>)> {
+    let file = File::open(path).with_context(|| format!("read {}", path.display()))?;
+    let file_len = file.metadata()?.len();
+    let (m, data_start) = read_header_parts(&file, file_len)?;
+    let len = m.data_len;
+    let end = data_start
+        .checked_add(len)
+        .context("data length overflow")?;
+    if end > file_len {
+        bail!("truncated data region");
+    }
+    Ok((
+        m,
+        Blobs::File {
+            file,
+            path: path.to_path_buf(),
+            start: data_start,
+            len,
+        },
+    ))
 }
 
 fn apply_meta(path: &Path, e: &Entry) {
@@ -1305,6 +1620,10 @@ fn apply_meta(path: &Path, e: &Entry) {
 
 struct BaseReader {
     files: Vec<PathBuf>,
+    /// Handles opened on first use and shared afterwards. `pread` needs no
+    /// cursor, so parallel delta chunks read one file at once. Opening all
+    /// files up front would also blow the descriptor limit on big trees.
+    handles: Mutex<Vec<Option<Arc<File>>>>,
 }
 
 impl BaseReader {
@@ -1313,24 +1632,45 @@ impl BaseReader {
             .files
             .get(file as usize)
             .with_context(|| format!("reference file {file} out of range"))?;
-        read_range(p, off, len)
+        let handle = {
+            let mut handles = self.handles.lock().unwrap();
+            let idx = file as usize;
+            if handles.len() <= idx {
+                handles.resize_with(idx + 1, || None);
+            }
+            match &handles[idx] {
+                Some(f) => Arc::clone(f),
+                None => {
+                    let f =
+                        Arc::new(File::open(p).with_context(|| format!("open {}", p.display()))?);
+                    handles[idx] = Some(Arc::clone(&f));
+                    f
+                }
+            }
+        };
+        read_at(&handle, p, off, len)
     }
 }
 
 /// Decode one segment back to its original bytes: run the engine, then undo
 /// the field transform if the segment was transposed.
-fn decode_segment(data: &[u8], s: &Segment, dict: Option<&[u8]>, sid: usize) -> Result<Vec<u8>> {
-    let off = s.offset as usize;
-    let end = off
-        .checked_add(s.comp_len as usize)
-        .context("segment overflow")?;
-    if end > data.len() {
-        bail!("segment {sid} points outside the data region");
-    }
+fn decode_segment(
+    blobs: &Blobs<'_>,
+    s: &Segment,
+    dict: Option<&[u8]>,
+    sid: usize,
+) -> Result<Vec<u8>> {
+    let comp = blobs.read(s.offset, s.comp_len as usize)?;
     let engine =
         Engine::from_id(s.engine).with_context(|| format!("unknown engine id {}", s.engine))?;
     let stored = s.stored_len as usize;
-    let raw = engine.decompress(&data[off..end], stored, dict)?;
+    // A stored segment *is* its bytes; cloning them would double peak memory
+    // on archives of media, which are mostly stored.
+    let raw = if engine == Engine::Store {
+        comp
+    } else {
+        engine.decompress(&comp, stored, dict)?
+    };
     if raw.len() != stored {
         bail!("segment {sid} decoded to the wrong length");
     }
@@ -1347,7 +1687,7 @@ fn decode_segment(data: &[u8], s: &Segment, dict: Option<&[u8]>, sid: usize) -> 
 }
 
 struct ChunkCache<'a> {
-    data: &'a [u8],
+    blobs: Blobs<'a>,
     manifest: &'a Manifest,
     base: Option<BaseReader>,
     cache: HashMap<u32, Vec<u8>>,
@@ -1360,17 +1700,23 @@ struct ChunkCache<'a> {
 
 impl<'a> ChunkCache<'a> {
     fn new(
-        data: &'a [u8],
+        blobs: Blobs<'a>,
         manifest: &'a Manifest,
         base: Option<BaseReader>,
         verbose: bool,
         jobs: Option<usize>,
     ) -> Result<Self> {
-        Self::new_with_cap(data, manifest, base, verbose, jobs, PRELOAD_CAP)
+        // Do not preload a gibibyte on a machine that cannot spare it; the
+        // batched path decodes the same archive with a bounded footprint.
+        let cap = available_memory()
+            .map(|m| m / 2)
+            .unwrap_or(PRELOAD_CAP)
+            .min(PRELOAD_CAP);
+        Self::new_with_cap(blobs, manifest, base, verbose, jobs, cap)
     }
 
     fn new_with_cap(
-        data: &'a [u8],
+        blobs: Blobs<'a>,
         manifest: &'a Manifest,
         base: Option<BaseReader>,
         verbose: bool,
@@ -1396,7 +1742,7 @@ impl<'a> ChunkCache<'a> {
                     .segments
                     .par_iter()
                     .enumerate()
-                    .map(|(sid, s)| decode_segment(data, s, dict, sid))
+                    .map(|(sid, s)| decode_segment(&blobs, s, dict, sid))
                     .collect()
             });
             preloaded = Some(decoded?);
@@ -1418,7 +1764,7 @@ impl<'a> ChunkCache<'a> {
             );
         }
         Ok(Self {
-            data,
+            blobs,
             manifest,
             base,
             cache: HashMap::new(),
@@ -1462,7 +1808,7 @@ impl<'a> ChunkCache<'a> {
             sids.par_iter()
                 .map(|&sid| {
                     let s = &self.manifest.segments[sid as usize];
-                    decode_segment(self.data, s, dict, sid as usize).map(|v| (sid, v))
+                    decode_segment(&self.blobs, s, dict, sid as usize).map(|v| (sid, v))
                 })
                 .collect()
         });
@@ -1473,20 +1819,39 @@ impl<'a> ChunkCache<'a> {
         Ok(())
     }
 
-    /// Split chunk ids into runs whose decoded bytes fit one prepare batch,
-    /// so a file larger than the cache is still decoded and written in pieces.
+    /// Split chunk ids into runs whose *segments* fit one prepare batch, so a
+    /// file larger than the cache is decoded and written in pieces and the
+    /// decoded set stays under `CHUNK_CACHE_CAP` (plus one segment).
     fn batches(&self, ids: &[u32]) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         let mut start = 0;
         let mut bytes = 0usize;
+        let mut segs: Vec<u32> = Vec::new();
         for (i, &id) in ids.iter().enumerate() {
-            let size = self.manifest.chunks[id as usize].orig_len as usize;
-            if i > start && bytes + size > PREPARE_BATCH {
+            let c = &self.manifest.chunks[id as usize];
+            let seg = match c.kind {
+                CHUNK_IN_SEGMENT | CHUNK_DELTA => Some(c.segment),
+                _ => None,
+            };
+            let mut add = seg
+                .filter(|s| !segs.contains(s))
+                .map(|s| self.manifest.segments[s as usize].orig_len as usize)
+                .unwrap_or(0);
+            if i > start && bytes + add > CHUNK_CACHE_CAP {
                 out.push((start, i));
                 start = i;
                 bytes = 0;
+                segs.clear();
+                add = seg
+                    .map(|s| self.manifest.segments[s as usize].orig_len as usize)
+                    .unwrap_or(0);
             }
-            bytes += size;
+            if let Some(s) = seg
+                && !segs.contains(&s)
+            {
+                segs.push(s);
+            }
+            bytes += add;
         }
         if start < ids.len() {
             out.push((start, ids.len()));
@@ -1527,7 +1892,7 @@ impl<'a> ChunkCache<'a> {
                 .segments
                 .get(sid as usize)
                 .with_context(|| format!("segment {sid} out of range"))?;
-            let outp = decode_segment(self.data, s, self.manifest.dict.as_deref(), sid as usize)?;
+            let outp = decode_segment(&self.blobs, s, self.manifest.dict.as_deref(), sid as usize)?;
             if self.bytes + outp.len() > CHUNK_CACHE_CAP {
                 self.cache.clear();
                 self.bytes = 0;
@@ -1613,7 +1978,7 @@ impl<'a> ChunkCache<'a> {
                 .segments
                 .get(sid as usize)
                 .with_context(|| format!("segment {sid} out of range"))?;
-            let outp = decode_segment(self.data, s, self.manifest.dict.as_deref(), sid as usize)?;
+            let outp = decode_segment(&self.blobs, s, self.manifest.dict.as_deref(), sid as usize)?;
             if self.bytes + outp.len() > CHUNK_CACHE_CAP {
                 self.cache.clear();
                 self.bytes = 0;
@@ -1637,6 +2002,96 @@ impl<'a> ChunkCache<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spooling the compressed segments to disk must produce exactly the
+    /// same archive the in-memory path produces, and leave no spool behind.
+    #[test]
+    fn spilled_pack_writes_the_same_bytes() {
+        let dir = std::env::temp_dir().join(format!("sca-spill-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let src = dir.join("in");
+        fs::create_dir_all(&src).unwrap();
+        let mut text = Vec::new();
+        for i in 0..120_000 {
+            text.extend_from_slice(
+                format!("row {i},value {},note {}\n", i % 977, i % 31).as_bytes(),
+            );
+        }
+        fs::write(src.join("a.csv"), &text).unwrap();
+        fs::write(
+            src.join("b.bin"),
+            (0..1u32 << 20)
+                .map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8)
+                .collect::<Vec<u8>>(),
+        )
+        .unwrap();
+
+        let opts = Options {
+            jobs: Some(2),
+            ..Default::default()
+        };
+        let (image, _) = pack(&src, &opts).unwrap();
+
+        let dest = dir.join("out.sca");
+        let spilled = Options {
+            spill_cap: 0,
+            ..opts
+        };
+        let (len, _) = pack_file(&src, &spilled, &dest).unwrap();
+        assert_eq!(len as usize, image.len());
+        assert_eq!(fs::read(&dest).unwrap(), image, "spilled image differs");
+        assert!(
+            !dir.join("out.blobs.tmp").exists(),
+            "the spool must be removed"
+        );
+
+        let out = dir.join("restored");
+        unpack_file(&dest, &out, None, false, Some(2)).unwrap();
+        assert_eq!(fs::read(out.join("a.csv")).unwrap(), text);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tiny_file_cannot_claim_a_huge_manifest() {
+        // The length is checked before allocating, so this 36-byte file must
+        // fail without trying to reserve a gibibyte.
+        let dir = std::env::temp_dir().join(format!("sca-bigclaim-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("fake.sca");
+        let mut b = Vec::new();
+        b.extend_from_slice(container::MAGIC);
+        b.extend_from_slice(&[container::VERSION, 1, 0, 0]);
+        b.extend_from_slice(&(1u32 << 20).to_le_bytes());
+        b.extend_from_slice(&0u64.to_le_bytes());
+        b.extend_from_slice(&(1u32 << 30).to_le_bytes());
+        fs::write(&p, &b).unwrap();
+        assert!(manifest(&p).is_err());
+        assert!(verify_file(&p, None, false, None).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_truncated_archive_file_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("sca-trunc-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), "hello\n".repeat(100_000)).unwrap();
+
+        let opts = Options {
+            jobs: Some(1),
+            ..Default::default()
+        };
+        let dest = dir.join("out.sca");
+        pack_file(&src, &opts, &dest).unwrap();
+        let full = fs::read(&dest).unwrap();
+        fs::write(&dest, &full[..full.len() / 2]).unwrap();
+        assert!(verify_file(&dest, None, false, Some(1)).is_err());
+        assert!(unpack_file(&dest, &dir.join("restored"), None, false, Some(1)).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// The batched path (archives above the preload cap) must decode exactly
     /// like the whole-archive path.
@@ -1662,7 +2117,8 @@ mod tests {
         };
         let (image, _) = pack(&src, &opts).unwrap();
         let (m, data) = split(&image).unwrap();
-        let mut cache = ChunkCache::new_with_cap(data, &m, None, false, Some(1), 0).unwrap();
+        let mut cache =
+            ChunkCache::new_with_cap(Blobs::Memory { data }, &m, None, false, Some(1), 0).unwrap();
         assert!(cache.preloaded.is_none(), "cap 0 must disable preloading");
 
         let mut got = Vec::new();

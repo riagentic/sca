@@ -120,6 +120,16 @@ impl Chooser {
         !(c.engine == Engine::Cm && len > CM_MAX_SEGMENT)
     }
 
+    /// True when a 1 MiB zstd-1 probe cannot make the bytes smaller. No
+    /// engine can beat store on such data, so expensive candidates are
+    /// pointless. Used for segments above the CM cap.
+    fn flat(probe: &[u8], dict: Option<&[u8]>) -> bool {
+        Engine::Zstd
+            .compress(probe, 1, dict)
+            .map(|v| v.len() * 100 >= probe.len() * 97)
+            .unwrap_or(false)
+    }
+
     /// Pick the engine for one segment, judging on `probe`.
     ///
     /// A transposed segment is column-major, so the caller passes a probe that
@@ -127,15 +137,31 @@ impl Chooser {
     pub fn pick_on(&self, chunk: &[u8], probe: &[u8]) -> (Candidate, usize) {
         // Past the CM cap the choice is between long-window LZ engines, and a
         // 1 MiB probe cannot see the long-range matches that decide such a
-        // segment: xz's 64 MiB window wins there in practice. Probing would
-        // only add time and noise.
+        // segment: xz's 64 MiB window wins there in practice. `--time` must
+        // never pay for that. Nor should data that a fast probe shows to be
+        // incompressible: xz-9 spends minutes on 256 MiB of random bytes only
+        // to fall back to store.
         if chunk.len() > CM_MAX_SEGMENT {
-            let xz = Candidate {
-                engine: Engine::Xz,
-                level: 9,
-            };
-            if Self::allowed(xz, chunk.len()) {
-                return (xz, 0);
+            // A cheap probe decides whether there is anything to win. If the
+            // bytes do not compress, no engine can beat store, and xz-9 would
+            // spend minutes on 256 MiB of random bytes only to fall back.
+            if Self::flat(probe, self.dict.as_deref()) {
+                return (
+                    Candidate {
+                        engine: Engine::Store,
+                        level: 0,
+                    },
+                    0,
+                );
+            }
+            if self.mode != Mode::Time {
+                let xz = Candidate {
+                    engine: Engine::Xz,
+                    level: 9,
+                };
+                if Self::allowed(xz, chunk.len()) {
+                    return (xz, 0);
+                }
             }
         }
         if self.shortlist.len() <= 1 || chunk.is_empty() {
@@ -151,7 +177,7 @@ impl Chooser {
         {
             let len = c
                 .engine
-                .compress(&s, c.level, self.dict.as_deref())
+                .compress(s, c.level, self.dict.as_deref())
                 .map(|v| v.len())
                 .unwrap_or(usize::MAX);
             if len < best_len {
@@ -170,17 +196,22 @@ impl Chooser {
         }
     }
 
-    /// `--size`: run every candidate and keep the smallest.
+    /// `--size`: run every candidate and keep the smallest. On data a probe
+    /// shows to be incompressible, that would mean minutes of xz and brotli
+    /// for no gain, so store it.
     pub fn compress_all(&self, chunk: &[u8]) -> (Engine, Vec<u8>) {
+        if chunk.len() > CM_MAX_SEGMENT && Self::flat(&sample(chunk), self.dict.as_deref()) {
+            return (Engine::Store, chunk.to_vec());
+        }
         let mut best: Option<(Engine, Vec<u8>)> = None;
         for c in candidates(self.mode, self.dict.is_some())
             .into_iter()
             .filter(|c| Self::allowed(*c, chunk.len()))
         {
-            if let Ok(out) = c.engine.compress(chunk, c.level, self.dict.as_deref()) {
-                if best.as_ref().map_or(true, |(_, b)| out.len() < b.len()) {
-                    best = Some((c.engine, out));
-                }
+            if let Ok(out) = c.engine.compress(chunk, c.level, self.dict.as_deref())
+                && best.as_ref().is_none_or(|(_, b)| out.len() < b.len())
+            {
+                best = Some((c.engine, out));
             }
         }
         match best {
@@ -218,6 +249,43 @@ mod tests {
         let (engine, out) = ch.compress_with(bytes, c);
         assert_ne!(engine, Engine::Store);
         assert!(out.len() < bytes.len() / 2);
+    }
+
+    fn noise(n: usize) -> Vec<u8> {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut out = Vec::with_capacity(n);
+        while out.len() < n {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+        out.truncate(n);
+        out
+    }
+
+    #[test]
+    fn large_incompressible_data_skips_xz() {
+        // Big segments normally go straight to xz for its 64 MiB window. On
+        // random bytes that costs minutes and then stores anyway, so a cheap
+        // probe has to stop it. `--time` must not pick xz at all.
+        let chunk = noise(CM_MAX_SEGMENT + 1);
+        let probe = sample(&chunk);
+        let (c, _) = Chooser::new(Mode::Balanced, None).pick_on(&chunk, &probe);
+        assert_eq!(c.engine, Engine::Store);
+        let (c, _) = Chooser::new(Mode::Time, None).pick_on(&chunk, &probe);
+        assert_eq!(c.engine, Engine::Store);
+        let (engine, out) = Chooser::new(Mode::Size, None).compress_all(&chunk);
+        assert_eq!(engine, Engine::Store);
+        assert_eq!(out.len(), chunk.len());
+    }
+
+    #[test]
+    fn large_compressible_data_still_uses_xz() {
+        let chunk = b"the quick brown fox jumps over the lazy dog\n".repeat(400_000);
+        let probe = sample(&chunk);
+        let (c, _) = Chooser::new(Mode::Balanced, None).pick_on(&chunk, &probe);
+        assert_eq!((c.engine, c.level), (Engine::Xz, 9));
     }
 
     #[test]
