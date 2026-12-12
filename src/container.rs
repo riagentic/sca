@@ -33,6 +33,11 @@ pub const CHUNK_IN_SEGMENT: u8 = 0;
 pub const CHUNK_IN_BASE: u8 = 1;
 pub const CHUNK_DELTA: u8 = 2;
 
+/// The largest segment, and so the largest chunk, any encoder writes. A
+/// decoder refuses bigger claims: every length it allocates or decodes is
+/// bounded by this, whatever a hostile manifest says.
+pub const MAX_SEGMENT: u32 = 256 << 20;
+
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub name: String,
@@ -419,10 +424,43 @@ pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
     Ok((man, data_start))
 }
 
+/// An entry name is a relative path of plain parts joined by `/`: nothing
+/// empty, no `.` or `..`, no NUL. Anything else could land outside the
+/// output directory.
+pub fn safe_name(name: &str) -> bool {
+    !name.contains('\0')
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
 fn validate(m: &Manifest) -> Result<()> {
+    let links: std::collections::HashSet<&str> = m
+        .entries
+        .iter()
+        .filter(|e| e.kind == KIND_SYMLINK)
+        .map(|e| e.name.as_str())
+        .collect();
+    for e in &m.entries {
+        if !safe_name(&e.name) {
+            bail!("entry name {:?} is not a safe relative path", e.name);
+        }
+        // Writing through a symlink the archive itself created would leave
+        // the output directory.
+        if !links.is_empty()
+            && e.name
+                .match_indices('/')
+                .any(|(i, _)| links.contains(&e.name[..i]))
+        {
+            bail!("entry {:?} sits below a symlink", e.name);
+        }
+    }
     for (i, s) in m.segments.iter().enumerate() {
         if s.orig_len == 0 || s.stored_len == 0 {
             bail!("segment {i} has zero length");
+        }
+        if s.orig_len > MAX_SEGMENT || s.stored_len > MAX_SEGMENT {
+            bail!("segment {i} is larger than any encoder writes");
         }
         if s.transform == 0 && s.stored_len != s.orig_len {
             bail!("segment {i} changes length without a transform");
@@ -441,6 +479,9 @@ fn validate(m: &Manifest) -> Result<()> {
     for (i, c) in m.chunks.iter().enumerate() {
         if c.orig_len == 0 {
             bail!("chunk {i} has zero length");
+        }
+        if c.orig_len > MAX_SEGMENT || c.base_len > MAX_SEGMENT {
+            bail!("chunk {i} is larger than any encoder writes");
         }
         if c.kind == CHUNK_IN_BASE {
             if m.base.is_none() {
@@ -622,5 +663,61 @@ mod tests {
         m.chunks[0].kind = CHUNK_IN_BASE;
         let h = encode_header(&m);
         assert!(decode_header(&h).is_err());
+    }
+
+    fn rejected(edit: impl FnOnce(&mut Manifest)) -> bool {
+        let mut m = sample_manifest();
+        edit(&mut m);
+        decode_header(&encode_header(&m)).is_err()
+    }
+
+    #[test]
+    fn names_that_leave_the_output_are_rejected() {
+        for bad in [
+            "../x",
+            "a/../../x",
+            "/etc/x",
+            "a//b",
+            "a/./b",
+            "",
+            "a/",
+            "a\0b",
+        ] {
+            assert!(rejected(|m| m.entries[0].name = bad.into()), "{bad:?}");
+        }
+        for good in ["a", "a/b.txt", "..a/b..", "a b/c\\d"] {
+            assert!(!rejected(|m| m.entries[0].name = good.into()), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn entry_below_a_symlink_is_rejected() {
+        let link = |name: &str| Entry {
+            name: name.into(),
+            kind: KIND_SYMLINK,
+            perm: 0,
+            mtime: 0,
+            size: 0,
+            hash: [0u8; 8],
+            chunks: vec![],
+        };
+        assert!(rejected(|m| {
+            m.entries[0].name = "out/evil.txt".into();
+            m.entries.push(link("out"));
+        }));
+        // A sibling that merely shares the prefix is fine.
+        assert!(!rejected(|m| {
+            m.entries[0].name = "outer/ok.txt".into();
+            m.entries.push(link("out"));
+        }));
+    }
+
+    #[test]
+    fn oversized_length_claims_are_rejected() {
+        assert!(rejected(|m| {
+            m.segments[0].orig_len = MAX_SEGMENT + 1;
+            m.segments[0].stored_len = MAX_SEGMENT + 1;
+        }));
+        assert!(rejected(|m| m.chunks[0].orig_len = MAX_SEGMENT + 1));
     }
 }

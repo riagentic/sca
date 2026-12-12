@@ -86,7 +86,9 @@ pub fn decode(blob: &[u8]) -> Option<Vec<u8>> {
     let flags = blob[5];
     let n = u32::from_le_bytes(blob[6..10].try_into().ok()?) as usize;
     let k = u32::from_le_bytes(blob[10..14].try_into().ok()?) as usize;
-    if k > 4096 || n.checked_mul(k)? > 100_000_000 {
+    // Every field costs at least its 4-byte length, so the blob bounds the
+    // field count: a tiny blob cannot claim (and allocate for) millions.
+    if k > 4096 || n.checked_mul(k)? > (blob.len() - 14) / 4 {
         return None;
     }
 
@@ -275,5 +277,14 @@ mod tests {
             tr.len(),
             raw.len()
         );
+    }
+
+    #[test]
+    fn a_tiny_blob_cannot_claim_millions_of_fields() {
+        let mut blob = MAGIC.to_vec();
+        blob.extend_from_slice(&[b',', 0]);
+        blob.extend_from_slice(&50_000_000u32.to_le_bytes());
+        blob.extend_from_slice(&1u32.to_le_bytes());
+        assert!(decode(&blob).is_none());
     }
 }

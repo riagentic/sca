@@ -16,6 +16,11 @@ not undefined behavior.
 - Every decode path is written against the format spec in `docs/FORMAT.md`
   and checked with length and bounds validation before use; arithmetic on
   attacker-controlled lengths uses checked operations.
+- Unpacking never writes outside the output directory: entry names with
+  `..`, absolute paths, or a symlink of the same archive as a parent are
+  rejected before anything is created.
+- Memory per segment is bounded (256 MiB) whatever the manifest claims, and
+  no engine expands past the length the container recorded.
 - Golden archives (`tests/golden/`) pin the decode contract per engine and per
   reachable selection, so format regressions fail loudly in CI.
 - Fuzzing (cargo-fuzz targets under `fuzz/`) covers the container header,

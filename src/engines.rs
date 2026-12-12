@@ -78,8 +78,16 @@ impl Engine {
     pub fn decompress(self, src: &[u8], orig_len: usize, dict: Option<&[u8]>) -> Result<Vec<u8>> {
         Ok(match self {
             Engine::Store => src.to_vec(),
-            Engine::Lz4 => lz4_flex::decompress_size_prepended(src)
-                .context("lz4: corrupt or truncated block")?,
+            Engine::Lz4 => {
+                // The block carries its own length; believe it only when it
+                // agrees with the container.
+                let (size, body) = lz4_flex::block::uncompressed_size(src)
+                    .context("lz4: corrupt or truncated block")?;
+                if size != orig_len {
+                    anyhow::bail!("lz4: block length disagrees with the container");
+                }
+                lz4_flex::decompress(body, size).context("lz4: corrupt or truncated block")?
+            }
             Engine::Zstd => {
                 zstd::bulk::decompress(src, orig_len).context("zstd: corrupt or truncated block")?
             }
@@ -93,21 +101,29 @@ impl Engine {
             Engine::Cm => crate::cm::decompress(src, orig_len)?,
             Engine::Cm2 => crate::cm2::decompress(src, orig_len)?,
             Engine::Xz => {
-                let mut dec = xz2::read::XzDecoder::new(src);
+                let dec = xz2::read::XzDecoder::new(src);
                 let mut out = Vec::with_capacity(orig_len);
-                dec.read_to_end(&mut out)
+                bounded(dec, orig_len)
+                    .read_to_end(&mut out)
                     .context("xz: corrupt or truncated block")?;
                 out
             }
             Engine::Brotli => {
-                let mut dec = brotli::Decompressor::new(src, 1 << 16);
+                let dec = brotli::Decompressor::new(src, 1 << 16);
                 let mut out = Vec::with_capacity(orig_len);
-                dec.read_to_end(&mut out)
+                bounded(dec, orig_len)
+                    .read_to_end(&mut out)
                     .context("brotli: corrupt or truncated block")?;
                 out
             }
         })
     }
+}
+
+/// Stop a stream decoder one byte past the expected length: enough for the
+/// caller to see "too long", never enough for a small payload to fill memory.
+fn bounded<R: Read>(r: R, orig_len: usize) -> std::io::Take<R> {
+    r.take(orig_len as u64 + 1)
 }
 
 /// zstd at level 19 with the window the `zstd` CLI uses at that level
@@ -321,6 +337,43 @@ mod golden {
                 .compress(&input(engine), level, dict.as_deref())
                 .unwrap();
             assert_eq!(again, bytes, "{} output changed", engine.name());
+        }
+    }
+
+    /// A small payload must not be able to expand past the length the
+    /// container recorded.
+    #[test]
+    fn decoders_stop_at_the_claimed_length() {
+        let zeros = vec![0u8; 8 << 20];
+        for (engine, level) in [(Engine::Xz, 6), (Engine::Brotli, 5), (Engine::Lz4, 1)] {
+            let bomb = engine.compress(&zeros, level, None).unwrap();
+            if let Ok(out) = engine.decompress(&bomb, 1000, None) {
+                assert!(out.len() <= 1001, "{} overran", engine.name());
+            }
+        }
+    }
+
+    /// A native stream that claims more bytes than it holds is an error,
+    /// not minutes of modelling zeros.
+    #[test]
+    fn native_engines_refuse_a_false_length() {
+        let data = log_text(50);
+        for engine in [Engine::Cm, Engine::Cm2] {
+            let e = engine.compress(&data, 16, None).unwrap();
+            assert_eq!(engine.decompress(&e, data.len(), None).unwrap(), data);
+            assert!(engine.decompress(&e, 64 << 20, None).is_err());
+        }
+    }
+
+    /// The decoder reads exactly what the encoder wrote, at every length.
+    #[test]
+    fn native_engines_roundtrip_every_small_length() {
+        let data = log_text(4);
+        for engine in [Engine::Cm, Engine::Cm2] {
+            for n in (0..data.len()).step_by(7) {
+                let e = engine.compress(&data[..n], 16, None).unwrap();
+                assert_eq!(engine.decompress(&e, n, None).unwrap(), &data[..n]);
+            }
         }
     }
 }

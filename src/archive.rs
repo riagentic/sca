@@ -15,7 +15,7 @@
 use crate::chunk;
 use crate::container::{
     self, CHUNK_DELTA, CHUNK_IN_BASE, CHUNK_IN_SEGMENT, Chunk, Entry, KIND_DIR, KIND_FILE,
-    KIND_SYMLINK, Manifest, Segment,
+    KIND_SYMLINK, MAX_SEGMENT, Manifest, Segment,
 };
 use crate::delta;
 use crate::engines::Engine;
@@ -33,7 +33,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const READ_BLOCK: usize = 8 << 20;
-const MAX_SEGMENT: u32 = 256 << 20;
 const CALIBRATION_SAMPLES: usize = 6;
 /// At or below this size the zstd-19 baseline is measured on the whole
 /// segment; above it, it is estimated from the probe. Measuring a whole

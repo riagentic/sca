@@ -408,6 +408,12 @@ pub fn decompress(src: &[u8], len: usize) -> Result<Vec<u8>> {
         }
         out.push(byte);
         hist.push(byte);
+        // The encoder writes every byte the decoder reads. Reading past the
+        // end means the length claim is false: stop instead of modelling
+        // zeros for as long as the claim says.
+        if dec.overrun() {
+            bail!("cm2: stream ends before the claimed length");
+        }
     }
     Ok(out)
 }

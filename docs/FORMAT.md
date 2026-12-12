@@ -123,6 +123,14 @@ be given the reference; it re-computes the identity and refuses a mismatch.
 - every transform id is known
 - a segment without a transform has `stored_len == orig_len`
 - every entry's chunk ids exist
+- every entry name is a relative path of plain parts joined by `/`: no empty
+  part, no `.` or `..`, no NUL (so nothing is written outside the output)
+- no entry sits below a symlink entry of the same archive
+- no segment and no chunk is longer than 256 MiB (encoders never write more)
+- an engine never yields more than `stored_len` bytes: lz4's own length must
+  equal it, stream decoders stop one byte past it, and a `cm`/`cm2` stream
+  that runs out before `stored_len` bytes is an error
+- a transposed blob holds at least 4 bytes per field it declares
 - every file's content hash matches after decoding
 
 Any violation is an error, never a partial write.

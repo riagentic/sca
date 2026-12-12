@@ -293,10 +293,9 @@ deleted):
   run ends, so the reported zstd-19 baseline measures the input rather than the
   delta stream. It is bounded by the bytes that were edited.
 - `--budget` is recorded, not enforced.
-- Decoding trusts the manifest's length claims: a crafted archive can claim a
-  segment length far beyond its payload, and the engines spend CPU and memory
-  on the claim before failing. Bounding engine work against hostile length
-  claims is an open hardening item (Roadmap).
+- A hostile archive can still cost time and disk in proportion to what it
+  claims to hold (as with any archive format); memory per segment is bounded
+  at 256 MiB and no entry can be written outside the output directory.
 
 ## Roadmap
 
@@ -312,8 +311,8 @@ deleted):
 - [x] Parallel compression and decompression, `-v` progress, `-j` workers
 - [x] Pack and unpack without holding the archive in RAM
 - [x] Live terminal progress: phases, counters, and a spinner that never freezes
-- [ ] Bound engine work against hostile manifest length claims (fuzz-found;
-      hardening before 1.0)
+- [x] Bound engine work against hostile manifest length claims; refuse entry
+      names that leave the output directory
 
 ## License
 

@@ -93,6 +93,11 @@ impl<'a> Decoder<'a> {
         b
     }
 
+    /// True once more bytes were read than the stream holds.
+    pub(crate) fn overrun(&self) -> bool {
+        self.pos > self.inp.len()
+    }
+
     pub(crate) fn decode(&mut self, p: i32) -> u8 {
         let range = self.x2 - self.x1;
         let p = p.clamp(1, 4095) as u32;
@@ -405,6 +410,12 @@ pub fn decompress(src: &[u8], len: usize) -> Result<Vec<u8>> {
             byte = (byte << 1) | bit;
         }
         out.push(byte);
+        // The encoder writes every byte the decoder reads. Reading past the
+        // end means the length claim is false: stop instead of modelling
+        // zeros for as long as the claim says.
+        if dec.overrun() {
+            bail!("cm: stream ends before the claimed length");
+        }
     }
     Ok(out)
 }
