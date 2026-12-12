@@ -62,11 +62,7 @@ impl Engine {
             }
             Engine::Cm => crate::cm::compress(src, level as usize),
             Engine::Cm2 => crate::cm2::compress(src, level as usize),
-            Engine::Xz => {
-                let mut enc = xz2::write::XzEncoder::new(Vec::new(), level as u32);
-                enc.write_all(src)?;
-                enc.finish()?
-            }
+            Engine::Xz => xz_encode(src, level)?,
             Engine::Brotli => {
                 let mut enc = brotli::CompressorWriter::new(Vec::new(), 1 << 16, level as u32, 24);
                 enc.write_all(src)?;
@@ -120,6 +116,38 @@ impl Engine {
     }
 }
 
+/// xz levels keep the preset in the low byte; a bit above it selects a
+/// variant. An xz stream names its own filters, so any xz decoder reads all
+/// of them: these are encoder choices, not new formats.
+///
+/// BCJ filter for x86 machine code (executables, libraries).
+pub const XZ_X86: i32 = 0x100;
+/// `lc=0 lp=2`: literals predicted by their position in a 4-byte word
+/// (binary tables, records, some executables).
+pub const XZ_LP2: i32 = 0x200;
+
+fn xz_encode(src: &[u8], level: i32) -> Result<Vec<u8>> {
+    use xz2::stream::{Check, Filters, LzmaOptions, Stream};
+    let mut opts = LzmaOptions::new_preset((level & 0xff) as u32).context("xz preset")?;
+    // A window larger than the input finds nothing more; sizing it to the
+    // input cuts the encoder from ~700 MiB to what the segment needs.
+    let dict = (src.len().next_power_of_two() as u64).clamp(1 << 16, 64 << 20);
+    opts.dict_size(dict as u32);
+    if level & XZ_LP2 != 0 {
+        opts.literal_context_bits(0).literal_position_bits(2);
+    }
+    let mut filters = Filters::new();
+    if level & XZ_X86 != 0 {
+        filters.x86();
+    }
+    filters.lzma2(&opts);
+    // No xz checksum: every file in the archive carries its own blake3.
+    let stream = Stream::new_stream_encoder(&filters, Check::None).context("xz encoder")?;
+    let mut enc = xz2::write::XzEncoder::new_stream(Vec::new(), stream);
+    enc.write_all(src)?;
+    Ok(enc.finish()?)
+}
+
 /// Stop a stream decoder one byte past the expected length: enough for the
 /// caller to see "too long", never enough for a small payload to fill memory.
 fn bounded<R: Read>(r: R, orig_len: usize) -> std::io::Take<R> {
@@ -142,62 +170,30 @@ pub struct Candidate {
     pub level: i32,
 }
 
-/// Full candidate sets per mode. `--time` fixes one engine and never probes.
+/// Candidate sets per mode. `--time` fixes one engine and never probes;
+/// the others measure every candidate on each segment.
 pub fn candidates(mode: crate::policy::Mode, has_dict: bool) -> Vec<Candidate> {
     use crate::policy::Mode;
+    let c = |engine, level| Candidate { engine, level };
+    let measured = |cm_level| {
+        vec![
+            c(Engine::Cm2, cm_level),
+            c(Engine::Xz, 9),
+            c(Engine::Xz, 9 | XZ_X86),
+            c(Engine::Xz, 9 | XZ_LP2),
+            c(Engine::Brotli, 11),
+            c(Engine::Zstd, 19),
+        ]
+    };
     let mut v = match mode {
-        Mode::Time => vec![Candidate {
-            engine: Engine::Zstd,
-            level: 1,
-        }],
-        Mode::Balanced => vec![
-            Candidate {
-                engine: Engine::Cm2,
-                level: 20,
-            },
-            Candidate {
-                engine: Engine::Zstd,
-                level: 19,
-            },
-            Candidate {
-                engine: Engine::Xz,
-                level: 9,
-            },
-            Candidate {
-                engine: Engine::Brotli,
-                level: 6,
-            },
-            Candidate {
-                engine: Engine::Lz4,
-                level: 1,
-            },
-        ],
-        Mode::Size => vec![
-            Candidate {
-                engine: Engine::Cm2,
-                level: 21,
-            },
-            Candidate {
-                engine: Engine::Xz,
-                level: 9,
-            },
-            Candidate {
-                engine: Engine::Brotli,
-                level: 11,
-            },
-            Candidate {
-                engine: Engine::Zstd,
-                level: 19,
-            },
-        ],
+        Mode::Time => vec![c(Engine::Zstd, 3)],
+        Mode::Balanced => measured(20),
+        Mode::Size => measured(22),
     };
     if has_dict {
         v.insert(
             0,
-            Candidate {
-                engine: Engine::ZstdDict,
-                level: if mode == Mode::Size { 19 } else { 9 },
-            },
+            c(Engine::ZstdDict, if mode == Mode::Size { 19 } else { 9 }),
         );
     }
     v
@@ -276,6 +272,14 @@ mod golden {
         }
     }
 
+    /// xz streams with other filter chains, written since the x86 and
+    /// `lc=0 lp=2` candidates exist: (golden file stem, level).
+    const XZ_VARIANTS: [(&str, i32); 2] = [("xz-x86", 9 | XZ_X86), ("xz-lp2", 9 | XZ_LP2)];
+
+    fn variant_file(stem: &str) -> PathBuf {
+        golden_dir().join(format!("{stem}.bin"))
+    }
+
     fn file(engine: Engine) -> PathBuf {
         golden_dir().join(format!("{}.bin", engine.name()))
     }
@@ -290,6 +294,25 @@ mod golden {
                 .unwrap();
             std::fs::write(file(engine), &out).unwrap();
             println!("{}: {} bytes", engine.name(), out.len());
+        }
+        for (stem, level) in XZ_VARIANTS {
+            let out = Engine::Xz
+                .compress(&input(Engine::Xz), level, None)
+                .unwrap();
+            std::fs::write(variant_file(stem), &out).unwrap();
+        }
+    }
+
+    #[test]
+    fn xz_variant_goldens_decode() {
+        let want = input(Engine::Xz);
+        for (stem, _) in XZ_VARIANTS {
+            let bytes =
+                std::fs::read(variant_file(stem)).unwrap_or_else(|e| panic!("{stem} golden: {e}"));
+            let got = Engine::Xz
+                .decompress(&bytes, want.len(), None)
+                .unwrap_or_else(|e| panic!("{stem} decode: {e}"));
+            assert_eq!(got, want, "{stem} golden decodes wrong");
         }
     }
 
@@ -374,6 +397,16 @@ mod golden {
                 let e = engine.compress(&data[..n], 16, None).unwrap();
                 assert_eq!(engine.decompress(&e, n, None).unwrap(), &data[..n]);
             }
+        }
+    }
+
+    /// Every xz variant is still a plain xz stream to the decoder.
+    #[test]
+    fn xz_variants_decode_like_any_xz() {
+        let data = log_text(400);
+        for level in [9, 9 | XZ_X86, 9 | XZ_LP2] {
+            let e = Engine::Xz.compress(&data, level, None).unwrap();
+            assert_eq!(Engine::Xz.decompress(&e, data.len(), None).unwrap(), data);
         }
     }
 }

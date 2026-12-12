@@ -20,28 +20,148 @@ use crate::container::{
 use crate::delta;
 use crate::engines::Engine;
 use crate::fields;
-use crate::policy::{Chooser, Mode, SAMPLE_BYTES};
+use crate::policy::{CM_MAX_SEGMENT, Chooser, Mode, SAMPLE_BYTES};
 use crate::progress::Progress;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const READ_BLOCK: usize = 8 << 20;
-const CALIBRATION_SAMPLES: usize = 6;
 /// At or below this size the zstd-19 baseline is measured on the whole
 /// segment; above it, it is estimated from the probe. Measuring a whole
 /// 256 MiB segment with zstd would slow every large run down for a report.
 const BASELINE_EXACT: usize = 16 << 20;
-/// Rough peak memory one compressing worker needs at xz-9, the heaviest
-/// candidate: a 64 MiB dictionary plus the match finder. Workers are capped
-/// by RAM so that a 32-core machine with 8 GiB does not swap.
-const ENGINE_MEM: u64 = 700 << 20;
+/// Segment size in `--time`: zstd-3 looks back 2 MiB, so small segments lose
+/// nothing and even a mid-sized file spreads over every core.
+const TIME_SEGMENT: u32 = 4 << 20;
+/// A file with at least this many new bytes is kept apart from its
+/// neighbours (unless they look alike): one segment then holds one kind of
+/// data, and the engine that suits it can win.
+const OWN_SEGMENT: u64 = 1 << 20;
+/// Byte histograms closer than this (L1 distance of the two distributions,
+/// 0 = same, 2 = disjoint) are "the same kind of data".
+const SIMILAR: f64 = 0.3;
+
+/// Rough peak memory one compressing worker needs beyond its segment: xz-9's
+/// match finder (about 12x its window, which is sized to the segment) plus
+/// the native engine's tables. Workers are capped by RAM so that a 32-core
+/// machine with 8 GiB does not swap.
+fn engine_mem(segment: u64) -> u64 {
+    12 * segment.next_power_of_two().clamp(1 << 20, 64 << 20) + (96 << 20)
+}
+
+/// Byte counts of a sample of some data: a cheap fingerprint of its kind.
+type Hist = [u32; 256];
+
+fn hist_of(bytes: &[u8]) -> Hist {
+    let mut h = [0u32; 256];
+    for &b in bytes.iter().step_by(13) {
+        h[b as usize] += 1;
+    }
+    h
+}
+
+fn similar(a: &Hist, b: &Hist) -> bool {
+    let (na, nb) = (
+        a.iter().sum::<u32>().max(1) as f64,
+        b.iter().sum::<u32>().max(1) as f64,
+    );
+    let dist: f64 = a
+        .iter()
+        .zip(b)
+        .map(|(&x, &y)| (x as f64 / na - y as f64 / nb).abs())
+        .sum();
+    dist < SIMILAR
+}
+
+/// Cut a run of chunks into segments of at most `cap` bytes that follow file
+/// boundaries. `run` holds (chunk id, chunk bytes, class, file): chunks of
+/// one class may share a segment, a change of class starts a new one. A full
+/// segment is cut where its last file began, so that files (and the lines in
+/// them) stay whole; only a file larger than `cap` is cut inside.
+fn split_run(run: &[(u32, u32, u32, u32)], cap: u32) -> Vec<Vec<u32>> {
+    let mut out: Vec<Vec<u32>> = Vec::new();
+    let mut total = 0u32;
+    let mut class = None;
+    // The file being added: where it began in the open segment, its bytes.
+    let (mut file, mut file_at, mut file_bytes) = (None, 0usize, 0u32);
+    for &(id, len, c, f) in run {
+        if file != Some(f) {
+            file = Some(f);
+            file_at = out.last().map_or(0, |seg| seg.len());
+            file_bytes = 0;
+        }
+        if class != Some(c) {
+            out.push(Vec::new());
+            (total, file_at) = (0, 0);
+        } else if total + len > cap {
+            let seg = out.last_mut().expect("a class is open");
+            let moved = if file_at > 0 {
+                seg.split_off(file_at)
+            } else {
+                Vec::new()
+            };
+            total = if moved.is_empty() { 0 } else { file_bytes };
+            out.push(moved);
+            file_at = 0;
+        }
+        class = Some(c);
+        total += len;
+        file_bytes += len;
+        out.last_mut().expect("pushed above").push(id);
+    }
+    out
+}
+
+/// Do matches reaching across the proposed segments matter? Compare a fast
+/// codec with a long window over the whole run against the same codec on
+/// each piece alone. When the whole wins clearly, cutting would throw away
+/// what xz's large window is there to find.
+fn long_range_pays(data: &[u8], pieces: &[usize]) -> bool {
+    let whole = || -> Option<usize> {
+        let mut c = zstd::bulk::Compressor::new(3).ok()?;
+        c.long_distance_matching(true).ok()?;
+        c.window_log(27).ok()?;
+        c.compress(data).ok().map(|v| v.len())
+    };
+    let mut start = 0usize;
+    let slices: Vec<&[u8]> = pieces
+        .iter()
+        .map(|&n| {
+            let s = &data[start..start + n];
+            start += n;
+            s
+        })
+        .collect();
+    let parts = || -> usize {
+        slices
+            .par_iter()
+            .map(|s| {
+                zstd::bulk::compress(s, 3)
+                    .map(|v| v.len())
+                    .unwrap_or(s.len())
+            })
+            .sum()
+    };
+    let (whole, parts) = rayon::join(whole, parts);
+    whole.is_some_and(|w| w * 100 < parts * 95)
+}
+
+/// One unit of compression work. Tasks of one `group` cover the same chunks:
+/// either its pieces, or (`whole`) all of them as a single segment. `--size`
+/// runs both layouts and keeps the smaller.
+struct Task {
+    ids: Vec<u32>,
+    group: u32,
+    whole: bool,
+}
+
 /// Decoded bytes small enough to hold whole: unpack then decodes every segment
 /// in parallel up front. Above it, segments are decoded per batch on demand,
 /// so memory stays bounded on archives larger than RAM.
@@ -233,6 +353,8 @@ impl BaseIndex {
 #[derive(Default)]
 struct Builder {
     chunks: Vec<ChunkRec>,
+    /// Fingerprint of each new chunk's bytes, aligned with `chunks`.
+    hists: Vec<Hist>,
     sources: Vec<Source>,
     seen: HashMap<[u8; 32], u32>,
     base: Option<BaseIndex>,
@@ -273,6 +395,7 @@ impl Builder {
             .as_ref()
             .and_then(|b| b.map.get(&hash))
             .map(|&(file, off, len)| ChunkRec::Base { file, off, len });
+        self.hists.push(hist_of(bytes));
         if let Some(rec) = exact {
             self.chunks.push(rec);
             self.seen.insert(hash, id);
@@ -395,9 +518,13 @@ fn stream_chunks<F>(path: &Path, hasher: &mut blake3::Hasher, mut f: F) -> Resul
 where
     F: FnMut(u64, &[u8]) -> Result<()>,
 {
-    let mut reader = BufReader::with_capacity(READ_BLOCK, File::open(path)?);
-    let mut buf: Vec<u8> = Vec::with_capacity(READ_BLOCK + chunk::MAX);
-    let mut block = vec![0u8; READ_BLOCK];
+    let mut reader = File::open(path)?;
+    // Buffers sized to the file: a tree of small files must not pay for (and
+    // zero) megabytes per file. A file that grows while it is read still
+    // works, block by block.
+    let hint = reader.metadata().map(|m| m.len()).unwrap_or(0) as usize;
+    let mut buf: Vec<u8> = Vec::with_capacity(hint.min(READ_BLOCK + chunk::MAX));
+    let mut block = vec![0u8; hint.clamp(4096, READ_BLOCK)];
     let mut base: u64 = 0;
     let mut total: u64 = 0;
 
@@ -546,14 +673,6 @@ fn mtime_of(md: &fs::Metadata) -> i64 {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
-}
-
-fn spread(n: usize, k: usize) -> Vec<usize> {
-    if n == 0 {
-        return Vec::new();
-    }
-    let k = k.min(n);
-    (0..k).map(|i| i * (n - 1) / k.max(1)).collect()
 }
 
 /// Collect the regular files of a tree in a deterministic order.
@@ -964,50 +1083,135 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
     // dictionary cost more than it saved.
     let dict: Option<Vec<u8>> = None;
 
-    // Group runs of new chunks into segments (the compression unit). Runs may
-    // cross file boundaries: a segment is just a blob, each chunk knows its
-    // offset inside it.
+    // Lay out the segments (the compression unit). New chunks are taken in
+    // file order; each chunk knows its offset inside its segment.
     let n = b.chunks.len();
+    let len_of = |id: u32| b.chunks[id as usize].len();
+    // (chunk id, bytes, class, file). A class is "files that may share a
+    // segment": all small files together, a big file alone or with look-alike
+    // big neighbours.
+    let mut stream: Vec<(u32, u32, u32, u32)> = Vec::new();
+    {
+        let mut placed = vec![false; n];
+        let mut prev_big: Option<(u32, Hist)> = None;
+        let mut classes = 1u32;
+        for (file, e) in entries.iter().enumerate() {
+            let ids: Vec<u32> = e
+                .chunks
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    // Taken from the reference, or already placed: skip.
+                    let new = matches!(b.chunks[id as usize], ChunkRec::Seg { .. })
+                        && !placed[id as usize];
+                    placed[id as usize] = true;
+                    new
+                })
+                .collect();
+            let bytes: u64 = ids.iter().map(|&id| len_of(id) as u64).sum();
+            let class = if bytes < OWN_SEGMENT {
+                0
+            } else {
+                let mut h = [0u32; 256];
+                for &id in &ids {
+                    for (a, x) in h.iter_mut().zip(&b.hists[id as usize]) {
+                        *a += x;
+                    }
+                }
+                let class = match &prev_big {
+                    Some((c, ph)) if similar(ph, &h) => *c,
+                    _ => {
+                        classes += 1;
+                        classes - 1
+                    }
+                };
+                prev_big = Some((class, h));
+                class
+            };
+            stream.extend(ids.iter().map(|&id| (id, len_of(id), class, file as u32)));
+        }
+    }
+    // Runs of up to MAX_SEGMENT: the largest thing one engine ever sees.
+    let mut runs: Vec<&[(u32, u32, u32, u32)]> = Vec::new();
+    {
+        let (mut start, mut total) = (0usize, 0u32);
+        for (i, &(_, len, _, _)) in stream.iter().enumerate() {
+            if i > start && total + len > MAX_SEGMENT {
+                runs.push(&stream[start..i]);
+                start = i;
+                total = 0;
+            }
+            total += len;
+        }
+        if start < stream.len() {
+            runs.push(&stream[start..]);
+        }
+    }
+    // Per run: cut it along file boundaries, or keep it whole when a fast
+    // measurement says far-apart repeats are worth more than the cut.
+    o.progress.phase("planning");
+    let cap = if o.mode == Mode::Time {
+        TIME_SEGMENT
+    } else {
+        CM_MAX_SEGMENT as u32
+    };
+    let mut tasks: Vec<Task> = Vec::new();
+    for (group, run) in runs.iter().enumerate() {
+        let group = group as u32;
+        let pieces = split_run(run, cap);
+        let whole = || Task {
+            ids: run.iter().map(|&(id, ..)| id).collect(),
+            group,
+            whole: true,
+        };
+        let cut = |tasks: &mut Vec<Task>| {
+            tasks.extend(pieces.iter().map(|ids| Task {
+                ids: ids.clone(),
+                group,
+                whole: false,
+            }))
+        };
+        let load = || -> Result<Vec<u8>> {
+            let mut data = Vec::new();
+            for &(id, ..) in run.iter() {
+                if let ChunkRec::Seg { src, .. } = b.chunks[id as usize] {
+                    data.extend_from_slice(&b.sources[src as usize].bytes()?);
+                }
+            }
+            Ok(data)
+        };
+        let run_bytes: u64 = run.iter().map(|&(_, len, ..)| len as u64).sum();
+        if pieces.len() == 1 {
+            cut(&mut tasks);
+        } else if o.mode == Mode::Size {
+            tasks.push(whole());
+            cut(&mut tasks);
+        } else {
+            let data = if o.mode == Mode::Balanced || run_bytes <= fields::MAX_INPUT {
+                load()?
+            } else {
+                Vec::new()
+            };
+            // Table-like data small enough to transpose in one piece gains
+            // more from long columns than from separate segments.
+            let columns =
+                o.transform && run_bytes <= fields::MAX_INPUT && fields::detect(&data).is_some();
+            let lens: Vec<usize> = pieces
+                .iter()
+                .map(|ids| ids.iter().map(|&id| len_of(id) as usize).sum())
+                .collect();
+            if columns || (o.mode == Mode::Balanced && long_range_pays(&data, &lens)) {
+                tasks.push(whole());
+            } else {
+                cut(&mut tasks);
+            }
+        }
+    }
     let mut seg_of = vec![u32::MAX; n];
     let mut in_seg = vec![0u32; n];
-    let mut tasks: Vec<Vec<u32>> = Vec::new();
-    let plan: Vec<u32> = entries
-        .iter()
-        .flat_map(|e| e.chunks.iter().copied())
-        .collect();
-    let mut i = 0;
-    while i < plan.len() {
-        let mut ids = Vec::new();
-        let mut total = 0u32;
-        let seg_id = tasks.len() as u32;
-        while i < plan.len() {
-            let id = plan[i];
-            if !matches!(b.chunks[id as usize], ChunkRec::Seg { .. })
-                || seg_of[id as usize] != u32::MAX
-            {
-                // Taken from the reference, or already placed: skip and keep
-                // the run going, so one repeat does not fragment a segment.
-                i += 1;
-                continue;
-            }
-            let len = b.chunks[id as usize].len();
-            if !ids.is_empty() && total + len > MAX_SEGMENT {
-                break;
-            }
-            seg_of[id as usize] = seg_id;
-            in_seg[id as usize] = total;
-            ids.push(id);
-            total += len;
-            i += 1;
-        }
-        if ids.is_empty() {
-            continue;
-        }
-        tasks.push(ids);
-    }
 
     // How much is being compressed, and how many workers can safely run at
-    // once. Two limits keep max cores safe: a worker may need ENGINE_MEM, and
+    // once. Two limits keep max cores safe: a worker needs `engine_mem`, and
     // each task holds its segment plus a raw copy for the baseline. `--jobs`
     // overrides the count, capped at the core count; the default also respects
     // memory.
@@ -1016,20 +1220,21 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
         .unwrap_or(4);
     let seg_bytes: u64 = tasks
         .iter()
-        .flat_map(|ids| ids.iter())
+        .flat_map(|t| t.ids.iter())
         .map(|&id| b.chunks[id as usize].len() as u64)
         .sum();
     let max_seg = tasks
         .iter()
-        .map(|ids| {
-            ids.iter()
+        .map(|t| {
+            t.ids
+                .iter()
                 .map(|&id| b.chunks[id as usize].len() as u64)
                 .sum::<u64>()
         })
         .max()
         .unwrap_or(0);
     let budget = available_memory().map(|m| m / 2).unwrap_or(4 << 30);
-    let per_task = max_seg.saturating_mul(4).max(ENGINE_MEM);
+    let per_task = max_seg.saturating_mul(4) + engine_mem(max_seg);
     let by_mem = (budget / per_task).max(1) as usize;
     let threads = o.jobs.unwrap_or(cores.min(by_mem)).clamp(1, cores);
     if o.verbose {
@@ -1052,27 +1257,15 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
         tasks.len(),
         if tasks.len() == 1 { "" } else { "s" }
     ));
-    // Calibrate on real segments, spread across the archive.
-    let mut chooser = Chooser::new(o.mode, dict.clone());
-    let mut cal = Vec::new();
-    for i in spread(tasks.len(), CALIBRATION_SAMPLES) {
-        let mut all = Vec::new();
-        for &id in &tasks[i] {
-            if let ChunkRec::Seg { src, .. } = b.chunks[id as usize]
-                && let Ok(v) = b.sources[src as usize].bytes()
-            {
-                all.extend_from_slice(&v);
-            }
-        }
-        cal.push(crate::policy::sample(&all));
-    }
-    chooser.calibrate(&cal);
+    let chooser = Chooser::new(o.mode, dict.clone());
     let done_segs = AtomicUsize::new(0);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
         .context("cannot start worker pool")?;
     let mut segments = Vec::with_capacity(tasks.len());
+    let mut finished: Vec<SegmentOut> = Vec::with_capacity(tasks.len());
+    let mut emitted = 0usize;
     let mut offset = 0u64;
     let mut hist: HashMap<&'static str, usize> = HashMap::new();
     let mut new_bytes = 0u64;
@@ -1088,8 +1281,9 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
     for (wave_index, wave) in tasks.chunks(threads).enumerate() {
         let lens: Vec<u64> = wave
             .iter()
-            .map(|ids| {
-                ids.iter()
+            .map(|t| {
+                t.ids
+                    .iter()
                     .map(|&id| b.chunks[id as usize].len() as u64)
                     .sum()
             })
@@ -1097,7 +1291,8 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
         let results: Vec<Result<SegmentOut>> = pool.install(|| {
             wave.par_iter()
                 .enumerate()
-                .map(|(j, ids)| {
+                .map(|(j, task)| {
+                    let ids = &task.ids;
                     let i = wave_index * threads + j;
                     let mut data = Vec::new();
                     // Chunks stored as deltas are not the bytes that arrived, so
@@ -1129,13 +1324,22 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
                     // measured whole (in parallel, so it costs no wall time); on a
                     // large one it is estimated from a probe.
                     let raw_len = raw_all.len();
+                    // Media and archives are the common large input, and no
+                    // engine shrinks them. A zstd-1 pass over the whole
+                    // segment costs milliseconds; when it cannot save even
+                    // 1%, store the bytes and skip every measurement
+                    // (zstd-19 would gain no more than that either).
+                    let flat = o.mode != Mode::Time
+                        && zstd::bulk::compress(&data, 1)
+                            .is_ok_and(|z| z.len() as u64 * 100 >= data.len() as u64 * 99);
+                    let measure = o.mode != Mode::Time && !flat;
                     let exact = raw_len <= BASELINE_EXACT;
-                    let raw_probe = if o.mode == Mode::Time {
+                    let raw_probe = if !measure {
                         Vec::new()
                     } else {
                         crate::policy::sample(raw_all)
                     };
-                    let raw_copy = if o.mode != Mode::Time && exact {
+                    let raw_copy = if measure && exact {
                         Some(raw_all.to_vec())
                     } else {
                         None
@@ -1168,12 +1372,12 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
                     // what `tar | zstd -19` would compress. The safety net runs on
                     // the bytes actually handed to the engine, which differ under
                     // a transform.
-                    let zprobe = if o.mode == Mode::Time {
+                    let zprobe = if !measure {
                         None
                     } else {
                         crate::engines::zstd19(&probe).ok().map(|v| v.len())
                     };
-                    let raw_zprobe = if o.mode == Mode::Time {
+                    let raw_zprobe = if !measure {
                         None
                     } else {
                         crate::engines::zstd19(&raw_probe).ok().map(|v| v.len())
@@ -1182,7 +1386,9 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
                     let mut pick;
                     let mut zsafe: Option<Vec<u8>> = None;
                     let mut zraw: Option<Vec<u8>> = None;
-                    if o.mode == Mode::Time {
+                    if flat {
+                        pick = (Engine::Store, std::mem::take(&mut data));
+                    } else if o.mode == Mode::Time {
                         let (cand, _) = chooser.pick_on(&data, &probe);
                         pick = if cand.engine == Engine::Store {
                             (Engine::Store, std::mem::take(&mut data))
@@ -1246,6 +1452,7 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
                         zraw = r;
                     }
                     let mut baseline = match &zraw {
+                        _ if flat => Some((raw_len as u64, false)),
                         Some(z) => Some((z.len() as u64, true)),
                         None => raw_zprobe.map(|z| (scale(z, raw_probe.len(), raw_len), false)),
                     };
@@ -1276,7 +1483,7 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
                             pick.1 = std::mem::take(&mut data);
                         }
                     } else if !exact
-                        && o.mode != Mode::Time
+                        && measure
                         && matches!(
                             pick.0,
                             Engine::Xz | Engine::Brotli | Engine::Cm | Engine::Cm2
@@ -1339,31 +1546,72 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
                 })
                 .collect()
         });
-        for (r, ids) in results.into_iter().zip(wave) {
-            let (engine, transform, base, stored, out) = r?;
-            let orig: u32 = ids.iter().map(|&id| b.chunks[id as usize].len()).sum();
-            new_bytes += orig as u64;
-            if transform != 0 {
-                transposed.0 += 1;
-                transposed.1 += orig as u64;
+        for r in results {
+            finished.push(r?);
+        }
+        // Emit every group whose tasks are all in. A group with both layouts
+        // keeps the smaller one; segment ids follow emission order.
+        while emitted < finished.len() {
+            let group = tasks[emitted].group;
+            let end = emitted
+                + tasks[emitted..]
+                    .iter()
+                    .take_while(|t| t.group == group)
+                    .count();
+            if end > finished.len() {
+                break;
             }
-            baseline = match (baseline, base) {
-                (Some((acc, exact)), Some((n, e))) => Some((acc + n, exact && e)),
-                _ => None,
+            let size = |whole: bool| -> Option<usize> {
+                let mut sizes = (emitted..end)
+                    .filter(|&i| tasks[i].whole == whole)
+                    .map(|i| finished[i].4.len())
+                    .peekable();
+                sizes.peek().is_some().then(|| sizes.sum())
             };
-            *hist
-                .entry(Engine::from_id(engine).unwrap().name())
-                .or_default() += 1;
-            segments.push(Segment {
-                orig_len: orig,
-                stored_len: stored,
-                comp_len: out.len() as u32,
-                engine,
-                transform,
-                offset,
-            });
-            offset += out.len() as u64;
-            sink.put(&out)?;
+            let keep_whole = match (size(true), size(false)) {
+                (Some(w), Some(p)) => w < p,
+                (w, _) => w.is_some(),
+            };
+            for i in emitted..end {
+                if tasks[i].whole != keep_whole {
+                    finished[i].4 = Vec::new();
+                    continue;
+                }
+                let ids = &tasks[i].ids;
+                let (engine, transform, base, stored) =
+                    (finished[i].0, finished[i].1, finished[i].2, finished[i].3);
+                let out = std::mem::take(&mut finished[i].4);
+                let seg_id = segments.len() as u32;
+                let mut orig = 0u32;
+                for &id in ids {
+                    seg_of[id as usize] = seg_id;
+                    in_seg[id as usize] = orig;
+                    orig += b.chunks[id as usize].len();
+                }
+                new_bytes += orig as u64;
+                if transform != 0 {
+                    transposed.0 += 1;
+                    transposed.1 += orig as u64;
+                }
+                baseline = match (baseline, base) {
+                    (Some((acc, exact)), Some((n, e))) => Some((acc + n, exact && e)),
+                    _ => None,
+                };
+                *hist
+                    .entry(Engine::from_id(engine).unwrap().name())
+                    .or_default() += 1;
+                segments.push(Segment {
+                    orig_len: orig,
+                    stored_len: stored,
+                    comp_len: out.len() as u32,
+                    engine,
+                    transform,
+                    offset,
+                });
+                offset += out.len() as u64;
+                sink.put(&out)?;
+            }
+            emitted = end;
         }
     }
 
@@ -2368,5 +2616,65 @@ mod tests {
             assert!(!windows_safe(bad), "{bad:?}");
         }
         assert!(windows_safe("a/b c/d.txt"));
+    }
+
+    #[test]
+    fn segments_follow_classes_and_the_cap() {
+        // (id, bytes, class, file): a class change starts a segment.
+        let run = [
+            (0, 6, 0, 0),
+            (1, 6, 0, 1),
+            (2, 4, 1, 2),
+            (3, 4, 1, 2),
+            (4, 4, 0, 3),
+        ];
+        assert_eq!(split_run(&run, 12), vec![vec![0, 1], vec![2, 3], vec![4]]);
+        // A full segment is cut where its last file began, not inside it...
+        let run = [(0, 5, 0, 0), (1, 4, 0, 1), (2, 4, 0, 1), (3, 4, 0, 2)];
+        assert_eq!(split_run(&run, 12), vec![vec![0], vec![1, 2, 3]]);
+        // ...unless that one file is larger than a segment.
+        let run = [(0, 6, 0, 0), (1, 6, 0, 0), (2, 6, 0, 0)];
+        assert_eq!(split_run(&run, 12), vec![vec![0, 1], vec![2]]);
+        assert!(split_run(&[], 12).is_empty());
+    }
+
+    #[test]
+    fn histograms_tell_kinds_of_data_apart() {
+        let text = hist_of(
+            "the quick brown fox jumps over the lazy dog\n"
+                .repeat(4000)
+                .as_bytes(),
+        );
+        let more = hist_of(
+            "a lazy dog jumps over the quick brown fox\n"
+                .repeat(3000)
+                .as_bytes(),
+        );
+        let binary: Vec<u8> = (0..200_000u32)
+            .map(|i| (i.wrapping_mul(2654435761) >> 24) as u8)
+            .collect();
+        assert!(similar(&text, &more));
+        assert!(!similar(&text, &hist_of(&binary)));
+    }
+
+    #[test]
+    fn far_apart_repeats_keep_a_run_whole() {
+        let noise = |seed: u64, n: usize| -> Vec<u8> {
+            let mut x = seed;
+            (0..n)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as u8
+                })
+                .collect()
+        };
+        let a = noise(1, 3 << 20);
+        // The same bytes twice: only a long window sees the second copy.
+        let twice = [a.clone(), a.clone()].concat();
+        assert!(long_range_pays(&twice, &[a.len(), a.len()]));
+        let apart = [a.clone(), noise(2, 3 << 20)].concat();
+        assert!(!long_range_pays(&apart, &[a.len(), a.len()]));
     }
 }

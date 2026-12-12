@@ -638,3 +638,36 @@ fn unpacking_a_symlink_leaves_its_target_alone() {
     let mode = fs::metadata(&victim).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "the link target's mode was changed");
 }
+
+/// Two big files of different kinds each get their own segment, so each can
+/// have the engine that suits it; the tree still round-trips.
+#[test]
+fn unlike_big_files_get_their_own_segments() {
+    let t = Temp::new("kinds");
+    let d = t.path().join("mix");
+    fs::create_dir_all(&d).unwrap();
+    let text = "the quick brown fox jumps over the lazy dog\n".repeat(40_000);
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    let binary: Vec<u8> = (0..1_500_000)
+        .map(|i: u32| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            // Compressible, but nothing like text.
+            (x as u8 & 0x0f) | ((i % 7) as u8) << 4
+        })
+        .collect();
+    fs::write(d.join("a.txt"), &text).unwrap();
+    fs::write(d.join("b.bin"), &binary).unwrap();
+
+    ok(sca(&["-q", d.to_str().unwrap()]));
+    let arch = t.path().join("mix.sca");
+    let list = sca(&["-l", arch.to_str().unwrap()]);
+    let listing = String::from_utf8_lossy(&list.stdout).to_string();
+    assert!(listing.contains("segments=2"), "{listing}");
+
+    fs::remove_dir_all(&d).unwrap();
+    ok(sca(&["-q", arch.to_str().unwrap()]));
+    assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), text);
+    assert_eq!(fs::read(d.join("b.bin")).unwrap(), binary);
+}
