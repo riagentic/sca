@@ -229,8 +229,20 @@ pub struct Options {
     /// Compressed bytes to hold before spooling to disk while writing an
     /// archive file. `pack` keeps everything in memory and ignores it.
     pub spill_cap: u64,
-    /// Animated progress line on stderr; off in tests and `bench`.
+    /// An archive this run will replace. It may lie inside the input, and is
+    /// never packed into its own successor.
+    pub replaces: Option<PathBuf>,
+    /// Animated progress line on stderr; off in tests and `--bench`.
     pub progress: Progress,
+}
+
+/// What an archive holds.
+#[derive(Clone, Copy)]
+pub enum Input<'a> {
+    /// One file, or the contents of one directory: unpacks to itself.
+    One(&'a Path),
+    /// Files and directories side by side in one folder, each by its name.
+    Named(&'a [PathBuf]),
 }
 
 impl Default for Options {
@@ -242,6 +254,7 @@ impl Default for Options {
             verbose: false,
             jobs: None,
             spill_cap: SPILL_CAP,
+            replaces: None,
             progress: Progress::default(),
         }
     }
@@ -361,6 +374,11 @@ struct Builder {
     /// A single-file reference diffs against the input even when the names
     /// differ, because there is nothing else it could mean.
     base_unnamed: bool,
+    /// Prefix the reference does not know: the name of a lone directory that
+    /// is stored by name.
+    base_strip: String,
+    /// The archive being replaced (canonical path and length), to be skipped.
+    skip: Option<(PathBuf, u64)>,
     verbose: bool,
     progress: Progress,
     /// Files seen so far, for the progress line.
@@ -405,10 +423,11 @@ impl Builder {
         // New byte for byte, but if the same path exists in the reference the
         // chunk is probably an edit of the chunk that used to be here: store
         // the difference instead of the whole thing.
+        let known = rel.strip_prefix(&self.base_strip).unwrap_or(rel);
         let diff = self
             .base
             .as_ref()
-            .and_then(|b| b.region(rel, off, bytes.len(), self.base_unnamed))
+            .and_then(|b| b.region(known, off, bytes.len(), self.base_unnamed))
             .and_then(|(file, base_off, region)| {
                 let stream = delta::encode(bytes, &region, (off - base_off) as usize);
                 worth_diffing(&stream, bytes).then_some((file, base_off, region.len(), stream))
@@ -594,66 +613,75 @@ fn walk(dir: &Path, prefix: &str, b: &mut Builder, entries: &mut Vec<Entry>) -> 
         } else {
             format!("{prefix}/{name}")
         };
-        let path = de.path();
-        let md = fs::symlink_metadata(&path)?;
-        let file_type = md.file_type();
-        let perm = perm_of(&md);
-        let mtime = mtime_of(&md);
-
-        if file_type.is_symlink() {
-            let target = fs::read_link(&path)?;
-            let bytes = target.as_os_str().as_encoded_bytes();
-            let id = b.add_inline(bytes);
-            entries.push(Entry {
-                name: rel,
-                kind: KIND_SYMLINK,
-                perm,
-                mtime,
-                size: bytes.len() as u64,
-                hash: hash8(bytes),
-                chunks: vec![id],
-            });
-            raw += bytes.len() as u64;
-        } else if file_type.is_dir() {
-            entries.push(Entry {
-                name: rel.clone(),
-                kind: KIND_DIR,
-                perm,
-                mtime,
-                size: 0,
-                hash: [0u8; 8],
-                chunks: Vec::new(),
-            });
-            raw += walk(&path, &rel, b, entries)?;
-        } else {
-            let (ids, hash, size) = chunk_file(&rel, &path, b)?;
-            b.nfiles += 1;
-            b.progress.detail(&format!(
-                "{} {}",
-                b.nfiles,
-                if b.nfiles == 1 { "file" } else { "files" }
-            ));
-            if b.verbose {
-                eprintln!(
-                    "  + {rel}  {}  ({} chunk{})",
-                    crate::human(size),
-                    ids.len(),
-                    if ids.len() == 1 { "" } else { "s" }
-                );
-            }
-            entries.push(Entry {
-                name: rel,
-                kind: KIND_FILE,
-                perm,
-                mtime,
-                size,
-                hash,
-                chunks: ids,
-            });
-            raw += size;
-        }
+        raw += add_path(rel, &de.path(), b, entries)?;
     }
     Ok(raw)
+}
+
+/// Add one file, symlink or directory tree under the name `rel`.
+fn add_path(rel: String, path: &Path, b: &mut Builder, entries: &mut Vec<Entry>) -> Result<u64> {
+    let md =
+        fs::symlink_metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let file_type = md.file_type();
+    let perm = perm_of(&md);
+    let mtime = mtime_of(&md);
+
+    if file_type.is_symlink() {
+        let target = fs::read_link(path)?;
+        let bytes = target.as_os_str().as_encoded_bytes();
+        let id = b.add_inline(bytes);
+        entries.push(Entry {
+            name: rel,
+            kind: KIND_SYMLINK,
+            perm,
+            mtime,
+            size: bytes.len() as u64,
+            hash: hash8(bytes),
+            chunks: vec![id],
+        });
+        Ok(bytes.len() as u64)
+    } else if file_type.is_dir() {
+        entries.push(Entry {
+            name: rel.clone(),
+            kind: KIND_DIR,
+            perm,
+            mtime,
+            size: 0,
+            hash: [0u8; 8],
+            chunks: Vec::new(),
+        });
+        walk(path, &rel, b, entries)
+    } else if b.skip.as_ref().is_some_and(|(skip, len)| {
+        md.len() == *len && path.canonicalize().is_ok_and(|p| p == *skip)
+    }) {
+        Ok(0)
+    } else {
+        let (ids, hash, size) = chunk_file(&rel, path, b)?;
+        b.nfiles += 1;
+        b.progress.detail(&format!(
+            "{} {}",
+            b.nfiles,
+            if b.nfiles == 1 { "file" } else { "files" }
+        ));
+        if b.verbose {
+            eprintln!(
+                "  + {rel}  {}  ({} chunk{})",
+                crate::human(size),
+                ids.len(),
+                if ids.len() == 1 { "" } else { "s" }
+            );
+        }
+        entries.push(Entry {
+            name: rel,
+            kind: KIND_FILE,
+            perm,
+            mtime,
+            size,
+            hash,
+            chunks: ids,
+        });
+        Ok(size)
+    }
 }
 
 #[cfg(unix)]
@@ -966,10 +994,10 @@ impl<W: Write + ?Sized> Write for Counted<'_, W> {
     }
 }
 
-/// Build a complete `.sca` image in memory. Tests and `bench` use this; the
+/// Build a complete `.sca` image in memory. Tests and `--bench` use this; the
 /// CLI writes straight to a file with [`pack_file`], so a large tree does not
 /// have to fit in RAM twice.
-pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
+pub fn pack(input: Input, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
     let mut sink = BlobSink::memory();
     let (header, info) = pack_to(input, o, &mut sink)?;
     let mut image = Vec::with_capacity(header.len() + sink.len() as usize);
@@ -981,7 +1009,7 @@ pub fn pack(input: &Path, o: &Options) -> Result<(Vec<u8>, PackInfo)> {
 /// Pack straight to `dest`. Compressed segments are spooled to a sibling file
 /// once they pass `o.spill_cap`, so the archive itself is never held in memory.
 /// Returns the image length and the receipt data.
-pub fn pack_file(input: &Path, o: &Options, dest: &Path) -> Result<(u64, PackInfo)> {
+pub fn pack_file(input: Input, o: &Options, dest: &Path) -> Result<(u64, PackInfo)> {
     let result = (|| {
         let mut sink = BlobSink::spilling(o.spill_cap, dest.to_path_buf());
         let (header, info) = pack_to(input, o, &mut sink)?;
@@ -1005,10 +1033,34 @@ pub fn pack_file(input: &Path, o: &Options, dest: &Path) -> Result<(u64, PackInf
     result
 }
 
-fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, PackInfo)> {
-    let md =
-        fs::symlink_metadata(input).with_context(|| format!("cannot read {}", input.display()))?;
-    let root_is_dir = md.is_dir();
+/// The name an input gets inside an archive; `.` and `..` are resolved.
+pub fn entry_name(path: &Path) -> Result<String> {
+    let full;
+    let name = match path.file_name() {
+        Some(n) => n,
+        None => {
+            full = path
+                .canonicalize()
+                .with_context(|| format!("cannot read {}", path.display()))?;
+            full.file_name()
+                .with_context(|| format!("{} has no name to store", path.display()))?
+        }
+    };
+    Ok(name.to_string_lossy().into_owned())
+}
+
+fn pack_to(input: Input, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, PackInfo)> {
+    // The only path, when there is just one.
+    let lone = match input {
+        Input::One(p) => Some(p),
+        Input::Named([p]) => Some(p.as_path()),
+        Input::Named(_) => None,
+    };
+    let lone_md = lone
+        .map(|p| fs::symlink_metadata(p).with_context(|| format!("cannot read {}", p.display())))
+        .transpose()?;
+    let lone_is_dir = lone_md.as_ref().is_some_and(|md| md.is_dir());
+    let root_is_dir = lone_is_dir || matches!(input, Input::Named(_));
 
     let mut b = Builder {
         verbose: o.verbose,
@@ -1019,61 +1071,52 @@ fn pack_to(input: &Path, o: &Options, sink: &mut BlobSink) -> Result<(Vec<u8>, P
         o.progress.phase("reading reference");
         let (index, single) = build_base(p, &o.progress)?;
         b.base = Some(index);
-        b.base_unnamed = single && !root_is_dir;
+        b.base_unnamed = single && lone.is_some() && !lone_is_dir;
+        if let Input::Named([p]) = input
+            && lone_is_dir
+        {
+            b.base_strip = entry_name(p)? + "/";
+        }
+    }
+    if let Some(p) = &o.replaces
+        && let Ok(md) = fs::symlink_metadata(p)
+        && md.is_file()
+    {
+        b.skip = Some((p.canonicalize()?, md.len()));
     }
     o.progress.phase("reading");
     let mut entries = Vec::new();
 
-    let raw = if root_is_dir {
-        walk(input, "", &mut b, &mut entries)?
-    } else if md.file_type().is_symlink() {
-        let target = fs::read_link(input)?;
-        let bytes = target.as_os_str().as_encoded_bytes();
-        let id = b.add_inline(bytes);
-        let name = input
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "link".into());
-        entries.push(Entry {
-            name,
-            kind: KIND_SYMLINK,
-            perm: perm_of(&md),
-            mtime: mtime_of(&md),
-            size: bytes.len() as u64,
-            hash: hash8(bytes),
-            chunks: vec![id],
-        });
-        bytes.len() as u64
-    } else {
-        let name = input
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "data".into());
-        // One file's size is known up front, so `reading` shows a real
-        // percentage; chunk_file counts every chunk as it crosses the disk.
-        o.progress.phase_total("reading", md.len());
-        let (ids, hash, size) = chunk_file(&name, input, &mut b)?;
-        b.nfiles += 1;
-        o.progress.detail("1 file");
-        if o.verbose {
-            eprintln!(
-                "  + {}  {}  ({} chunk{})",
-                input.display(),
-                crate::human(size),
-                ids.len(),
-                if ids.len() == 1 { "" } else { "s" }
-            );
+    let raw = match input {
+        Input::One(dir) if lone_is_dir => walk(dir, "", &mut b, &mut entries)?,
+        Input::One(path) => {
+            // One file's size is known up front, so `reading` shows a real
+            // percentage; chunk_file counts every chunk as it crosses the disk.
+            if let Some(md) = lone_md.filter(|md| md.is_file()) {
+                o.progress.phase_total("reading", md.len());
+            }
+            add_path(entry_name(path)?, path, &mut b, &mut entries)?
         }
-        entries.push(Entry {
-            name,
-            kind: KIND_FILE,
-            perm: perm_of(&md),
-            mtime: mtime_of(&md),
-            size,
-            hash,
-            chunks: ids,
-        });
-        size
+        Input::Named(paths) => {
+            let mut named = paths
+                .iter()
+                .map(|p| Ok((entry_name(p)?, p)))
+                .collect::<Result<Vec<_>>>()?;
+            named.sort();
+            if let Some(w) = named.windows(2).find(|w| w[0].0 == w[1].0) {
+                bail!(
+                    "two inputs are named {}: {} and {}",
+                    w[0].0,
+                    w[0].1.display(),
+                    w[1].1.display()
+                );
+            }
+            let mut raw = 0;
+            for (name, path) in named {
+                raw += add_path(name, path, &mut b, &mut entries)?;
+            }
+            raw
+        }
     };
 
     entries.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
@@ -2496,14 +2539,14 @@ mod tests {
             jobs: Some(2),
             ..Default::default()
         };
-        let (image, _) = pack(&src, &opts).unwrap();
+        let (image, _) = pack(Input::One(&src), &opts).unwrap();
 
         let dest = dir.join("out.sca");
         let spilled = Options {
             spill_cap: 0,
             ..opts
         };
-        let (len, _) = pack_file(&src, &spilled, &dest).unwrap();
+        let (len, _) = pack_file(Input::One(&src), &spilled, &dest).unwrap();
         assert_eq!(len as usize, image.len());
         assert_eq!(fs::read(&dest).unwrap(), image, "spilled image differs");
         assert!(
@@ -2551,7 +2594,7 @@ mod tests {
             ..Default::default()
         };
         let dest = dir.join("out.sca");
-        pack_file(&src, &opts, &dest).unwrap();
+        pack_file(Input::One(&src), &opts, &dest).unwrap();
         let full = fs::read(&dest).unwrap();
         fs::write(&dest, &full[..full.len() / 2]).unwrap();
         assert!(verify_file(&dest, None, false, Some(1), &Progress::off()).is_err());
@@ -2591,7 +2634,7 @@ mod tests {
             jobs: Some(1),
             ..Default::default()
         };
-        let (image, _) = pack(&src, &opts).unwrap();
+        let (image, _) = pack(Input::One(&src), &opts).unwrap();
         let (m, data) = split(&image).unwrap();
         let mut cache =
             ChunkCache::new_with_cap(Blobs::Memory { data }, &m, None, false, Some(1), 0).unwrap();

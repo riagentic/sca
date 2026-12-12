@@ -32,6 +32,14 @@ fn sca(args: &[&str]) -> std::process::Output {
         .expect("run sca")
 }
 
+fn sca_in(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_sca"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("run sca")
+}
+
 fn ok(out: std::process::Output) {
     assert!(
         out.status.success(),
@@ -670,4 +678,210 @@ fn unlike_big_files_get_their_own_segments() {
     ok(sca(&["-q", arch.to_str().unwrap()]));
     assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), text);
     assert_eq!(fs::read(d.join("b.bin")).unwrap(), binary);
+}
+
+/// `photos/` with one directory and two files, the way `*` would list them.
+fn photos(t: &Temp) -> PathBuf {
+    let d = t.path().join("photos");
+    fs::create_dir_all(d.join("trip")).unwrap();
+    fs::write(d.join("a.txt"), "alpha\n".repeat(500)).unwrap();
+    fs::write(d.join("b.txt"), "beta\n".repeat(500)).unwrap();
+    fs::write(d.join("trip/c.txt"), "gamma\n".repeat(500)).unwrap();
+    d
+}
+
+/// Move the archive away, unpack it there, and list what came out.
+fn unpacked(t: &Temp, arch: &Path) -> Vec<String> {
+    let dir = t.path().join("out");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join(arch.file_name().unwrap());
+    fs::copy(arch, &copy).unwrap();
+    ok(sca(&["-q", copy.to_str().unwrap()]));
+    fn go(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                go(&p, root, out);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy();
+                out.push(rel.replace('\\', "/"));
+            }
+        }
+    }
+    fs::remove_file(&copy).unwrap();
+    let mut names = Vec::new();
+    go(&dir, &dir, &mut names);
+    names.sort();
+    names
+}
+
+const PHOTOS: [&str; 3] = ["photos/a.txt", "photos/b.txt", "photos/trip/c.txt"];
+
+#[test]
+fn several_inputs_are_named_after_their_folder() {
+    let t = Temp::new("many");
+    let d = photos(&t);
+    ok(sca_in(&d, &["-q", "a.txt", "b.txt", "trip/"]));
+    assert_eq!(unpacked(&t, &d.join("photos.sca")), PHOTOS);
+
+    // Again, as `sca *` would: the last archive is now among the inputs.
+    let again = ["a.txt", "b.txt", "photos.sca", "trip"];
+    assert!(!sca_in(&d, &again).status.success(), "needs -f");
+    ok(sca_in(
+        &d,
+        &["-q", "-f", "a.txt", "b.txt", "photos.sca", "trip"],
+    ));
+    assert_eq!(unpacked(&t, &d.join("photos.sca")), PHOTOS);
+    // ... also when it sorts first, right behind -f.
+    ok(sca_in(
+        &d,
+        &["-q", "-f", "photos.sca", "a.txt", "b.txt", "trip"],
+    ));
+    assert_eq!(unpacked(&t, &d.join("photos.sca")), PHOTOS);
+
+    // From outside, `sca photos/*` is still called photos.
+    ok(sca_in(
+        t.path(),
+        &["-q", "photos/a.txt", "photos/b.txt", "photos/trip"],
+    ));
+    assert_eq!(unpacked(&t, &t.path().join("photos.sca")), PHOTOS);
+}
+
+#[test]
+fn inputs_with_the_same_name_are_refused() {
+    let t = Temp::new("same");
+    let d = photos(&t);
+    fs::write(d.join("trip/a.txt"), "other").unwrap();
+    let out = sca_in(&d, &["a.txt", "trip/a.txt"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("two inputs are named a.txt"));
+    assert_eq!(fs::read_dir(&d).unwrap().count(), 3, "nothing left behind");
+}
+
+#[test]
+fn the_archive_can_be_named() {
+    let t = Temp::new("named");
+    let d = photos(&t);
+    let want = ["my/a.txt", "my/trip/c.txt"];
+    ok(sca_in(&d, &["-q", "-o", "my", "a.txt", "trip"]));
+    assert_eq!(unpacked(&t, &d.join("my.sca")), want);
+    // A lone input keeps its name inside an archive called something else.
+    ok(sca_in(&d, &["-q", "-o", "one.sca", "a.txt"]));
+    assert_eq!(unpacked(&t, &d.join("one.sca")), ["one/a.txt"]);
+    // The output may lie inside the input; the old one is not packed again.
+    fs::remove_file(d.join("my.sca")).unwrap();
+    fs::remove_file(d.join("one.sca")).unwrap();
+    for force in ["-q", "-f"] {
+        ok(sca_in(&d, &["-q", force, "-o", "all.sca", "."]));
+        assert_eq!(
+            unpacked(&t, &d.join("all.sca")),
+            PHOTOS.map(|p| format!("all/{p}"))
+        );
+    }
+}
+
+/// `-f` only ever means "overwrite": what follows it is an input, also when
+/// it looks like the archive name that tar would expect there.
+#[test]
+fn force_does_not_name_the_archive() {
+    let t = Temp::new("force");
+    let d = photos(&t);
+    let out = sca_in(&d, &["-f", "my.sca", "a.txt", "b.txt"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("use -o"));
+
+    fs::write(d.join("a-backup.sca"), "precious").unwrap();
+    ok(sca_in(&d, &["-q", "-f", "a-backup.sca", "a.txt"]));
+    assert_eq!(fs::read(d.join("a-backup.sca")).unwrap(), b"precious");
+    assert_eq!(
+        unpacked(&t, &d.join("photos.sca")),
+        ["photos/a-backup.sca", "photos/a.txt"]
+    );
+}
+
+#[test]
+fn rm_removes_the_inputs_but_never_the_archive() {
+    let t = Temp::new("rm");
+    let d = photos(&t);
+    let out = sca_in(&d, &["--rm", "-o", "trip/x.sca", "a.txt", "trip"]);
+    assert!(!out.status.success(), "the archive lies inside an input");
+    assert!(d.join("a.txt").exists() && d.join("trip/c.txt").exists());
+
+    ok(sca_in(&d, &["-q", "a.txt", "b.txt", "trip"]));
+    ok(sca_in(
+        &d,
+        &["-q", "-f", "--rm", "a.txt", "b.txt", "photos.sca", "trip"],
+    ));
+    assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+    assert_eq!(unpacked(&t, &d.join("photos.sca")), PHOTOS);
+}
+
+#[test]
+fn several_archives_are_unpacked_and_options_need_archives() {
+    let t = Temp::new("unpack-many");
+    let d = photos(&t);
+    ok(sca_in(&d, &["-q", "--rm", "a.txt"]));
+    ok(sca_in(&d, &["-q", "--rm", "b.txt"]));
+    ok(sca_in(&d, &["-q", "-t", "a.txt.sca", "b.txt.sca"]));
+    ok(sca_in(&d, &["-q", "a.txt.sca", "b.txt.sca"]));
+    assert!(d.join("a.txt").exists() && d.join("b.txt").exists());
+    // -t on something that is not an archive used to pack it.
+    assert!(!sca_in(&d, &["-t", "trip"]).status.success());
+    assert!(!d.join("trip.sca").exists());
+}
+
+#[test]
+fn any_file_name_can_be_an_input() {
+    let t = Temp::new("odd");
+    let d = photos(&t);
+    fs::write(d.join("--rm"), "odd").unwrap();
+    fs::create_dir(d.join("bench")).unwrap();
+    ok(sca_in(&d, &["-q", "--", "--rm", "a.txt"]));
+    assert!(d.join("a.txt").exists());
+    assert!(d.join("photos.sca").exists());
+    ok(sca_in(&d, &["-q", "-f", "bench", "a.txt"]));
+    assert_eq!(unpacked(&t, &d.join("photos.sca")), ["photos/a.txt"]);
+}
+
+/// Windows shells do not expand `*`.
+#[cfg(windows)]
+#[test]
+fn star_is_expanded_on_windows() {
+    let t = Temp::new("star");
+    let d = photos(&t);
+    ok(sca_in(&d, &["-q", "*"]));
+    assert_eq!(unpacked(&t, &d.join("photos.sca")), PHOTOS);
+}
+
+/// A lone directory stored by name still diffs against its old version.
+#[test]
+fn a_named_delta_matches_files_below_the_input() {
+    let t = Temp::new("named-delta");
+    let noise: Vec<u8> = (0..400_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8 ^ (i >> 8) as u8)
+        .collect();
+    for (name, extra) in [("old", ""), ("new", "edit")] {
+        fs::create_dir(t.path().join(name)).unwrap();
+        let mut bytes = noise.clone();
+        bytes.splice(1000..1000, extra.bytes());
+        fs::write(t.path().join(name).join("f.bin"), bytes).unwrap();
+    }
+    ok(sca_in(t.path(), &["-q", "--delta", "old", "new"]));
+    ok(sca_in(
+        t.path(),
+        &["-q", "--delta", "old", "-o", "update", "new"],
+    ));
+    let len = |p: &str| fs::metadata(t.path().join(p)).unwrap().len();
+    assert!(
+        len("update.sca") < len("new.sca") + 100,
+        "{} vs {}",
+        len("update.sca"),
+        len("new.sca")
+    );
+    ok(sca_in(t.path(), &["-q", "--delta", "old", "update.sca"]));
+    assert_eq!(
+        fs::read(t.path().join("update/new/f.bin")).unwrap(),
+        fs::read(t.path().join("new/f.bin")).unwrap()
+    );
 }
