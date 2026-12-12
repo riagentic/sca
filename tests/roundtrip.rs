@@ -579,3 +579,62 @@ fn v0_10_0_delta_archive_still_decodes() {
         );
     }
 }
+
+#[test]
+fn trailing_slash_names_the_directory_not_a_file_inside_it() {
+    let t = Temp::new("slash");
+    let d = t.path().join("abc");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("n.txt"), "hello\n".repeat(2000)).unwrap();
+
+    let arg = format!("{}/", d.display());
+    ok(sca(&["-q", &arg]));
+    assert!(
+        t.path().join("abc.sca").is_file(),
+        "archive sits next to abc"
+    );
+    assert!(
+        !d.join(".sca").exists(),
+        "nothing is written into the source"
+    );
+}
+
+#[test]
+fn a_directory_named_like_an_archive_is_packed() {
+    let t = Temp::new("dirsca");
+    let d = t.path().join("d.sca");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("n.txt"), "hello\n".repeat(2000)).unwrap();
+
+    ok(sca(&["-q", d.to_str().unwrap()]));
+    let arch = t.path().join("d.sca.sca");
+    assert!(arch.is_file());
+    ok(sca(&["-q", "-t", arch.to_str().unwrap()]));
+}
+
+/// Restoring a symlink must not touch the file it points at.
+#[cfg(unix)]
+#[test]
+fn unpacking_a_symlink_leaves_its_target_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Temp::new("linkmeta");
+    let victim = t.path().join("victim.txt");
+    fs::write(&victim, "keep me private\n").unwrap();
+    fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let d = t.path().join("tree");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("a.txt"), "hello\n".repeat(2000)).unwrap();
+    std::os::unix::fs::symlink("../victim.txt", d.join("link")).unwrap();
+
+    ok(sca(&["-q", d.to_str().unwrap()]));
+    fs::remove_dir_all(&d).unwrap();
+    ok(sca(&["-q", t.path().join("tree.sca").to_str().unwrap()]));
+
+    assert_eq!(
+        fs::read_link(d.join("link")).unwrap(),
+        PathBuf::from("../victim.txt")
+    );
+    let mode = fs::metadata(&victim).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "the link target's mode was changed");
+}

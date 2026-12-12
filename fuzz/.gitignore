@@ -1,2 +1,11 @@
 target
 artifacts
+# What libFuzzer writes while running: new corpus entries (the seeds stay
+# tracked) and its reports.
+corpus/*/*
+!corpus/*/seed*
+slow-unit-*
+crash-*
+timeout-*
+oom-*
+leak-*

@@ -69,13 +69,14 @@ fn main() {
 }
 
 fn run() -> Result<i32> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Paths need not be UTF-8; options always are.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let mut o = Opts::default();
     let mut i = 0;
     let mut bench = false;
 
     while i < args.len() {
-        let a = args[i].as_str();
+        let a = args[i].to_str().unwrap_or("");
         match a {
             "-h" | "--help" => {
                 print_help();
@@ -98,7 +99,7 @@ fn run() -> Result<i32> {
             "--budget" => {
                 i += 1;
                 let v = args.get(i).context("--budget needs a value (e.g. 30s)")?;
-                o.budget = Some(v.clone());
+                o.budget = Some(v.to_string_lossy().into_owned());
             }
             "--raw" => o.raw = true,
             "-f" | "--force" => o.force = true,
@@ -111,18 +112,20 @@ fn run() -> Result<i32> {
             "-j" | "--jobs" => {
                 i += 1;
                 let v = args.get(i).context("--jobs needs a number")?;
-                o.jobs = Some(v.parse().context("--jobs needs a number")?);
+                let n = v.to_str().and_then(|v| v.parse().ok());
+                o.jobs = Some(n.context("--jobs needs a number")?);
             }
             "bench" if i == 0 => bench = true,
             _ if a.starts_with('-') && a != "-" => bail!("unknown option: {a}"),
             _ => {
+                let path = PathBuf::from(&args[i]);
                 if bench {
-                    o.bench.push(PathBuf::from(a));
+                    o.bench.push(path);
                 } else {
                     if o.path.is_some() {
-                        bail!("only one path at a time (got {a})");
+                        bail!("only one path at a time (got {})", path.display());
                     }
-                    o.path = Some(PathBuf::from(a));
+                    o.path = Some(path);
                 }
             }
         }
@@ -157,17 +160,21 @@ fn run() -> Result<i32> {
     }
 }
 
+/// An archive is a *file* named `*.sca`; a directory with that name is
+/// input like any other.
 fn is_sca(p: &Path) -> bool {
-    p.extension().map(|e| e == "sca").unwrap_or(false)
+    p.is_file() && p.extension().is_some_and(|e| e == "sca")
 }
 
 fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
     // "." and ".." have no file name: resolve them so the output lands next to
-    // the real directory, not on top of ".".
+    // the real directory, not on top of ".". Otherwise rebuild the path from
+    // its parts, which drops a trailing slash: "abc/" must give "abc.sca",
+    // not "abc/.sca" inside the directory being packed.
     let base = if input.file_name().is_none() {
         input.canonicalize().unwrap_or_else(|_| input.to_path_buf())
     } else {
-        input.to_path_buf()
+        input.components().collect()
     };
     let mut out = base.as_os_str().to_os_string();
     out.push(".sca");
@@ -206,7 +213,8 @@ fn pack_path(input: &Path, o: &Opts) -> Result<i32> {
         discard(&tmp);
         return Err(e).context("post-write verification failed");
     }
-    if o.force && out.exists() {
+    // A rename replaces a file in one step; only a directory has to go first.
+    if o.force && out.is_dir() {
         remove_any(&out)?;
     }
     std::fs::rename(&tmp, &out).with_context(|| format!("rename to {}", out.display()))?;
@@ -366,9 +374,7 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
     }
 
     let name = input
-        .file_name()
-        .and_then(|n| n.to_str())
-        .and_then(|n| n.strip_suffix(".sca"))
+        .file_stem()
         .with_context(|| format!("{} does not end with .sca", input.display()))?;
     let out = input.with_file_name(name);
 
@@ -376,7 +382,10 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
         bail!("{} already exists (use -f to overwrite)", out.display());
     }
 
-    let tmp = out.with_file_name(format!(".{name}.sca.tmp"));
+    let mut tmp = std::ffi::OsString::from(".");
+    tmp.push(name);
+    tmp.push(".sca.tmp");
+    let tmp = out.with_file_name(tmp);
     discard(&tmp);
 
     let info = match archive::unpack_file(

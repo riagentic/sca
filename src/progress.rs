@@ -29,6 +29,9 @@ struct State {
     /// so the line never freezes one tick short of 100%.
     complete: bool,
     unicode: bool,
+    /// Characters of the frame now on screen, so the next one can blank
+    /// what it does not overwrite.
+    width: usize,
 }
 
 /// A handle to the progress line. Clones share one state; a disabled handle
@@ -76,6 +79,7 @@ impl Progress {
             drawn: false,
             complete: false,
             unicode: utf8_locale(),
+            width: 0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         {
@@ -161,7 +165,8 @@ impl Progress {
         let mut s = state.lock().unwrap();
         if s.drawn {
             s.drawn = false;
-            let _ = write_line("");
+            let _ = write_line("", s.width);
+            s.width = 0;
         }
     }
 }
@@ -182,16 +187,32 @@ fn maybe_draw(s: &mut State) {
 fn draw(s: &mut State) {
     s.last = Instant::now();
     s.frame = s.frame.wrapping_add(1);
-    let _ = write_line(&render(s));
+    let line = render(s);
+    let _ = write_line(&line, s.width);
+    s.width = line.chars().count();
 }
 
-fn write_line(line: &str) -> std::io::Result<()> {
+fn write_line(line: &str, prev: usize) -> std::io::Result<()> {
     let mut err = std::io::stderr().lock();
-    // Carriage return + clear-to-end-of-line, then the new frame: the line is
-    // always fully overwritten, never appended to.
-    err.write_all(b"\r\x1b[K")?;
-    err.write_all(line.as_bytes())?;
+    err.write_all(frame(line, prev, !cfg!(windows)).as_bytes())?;
     err.flush()
+}
+
+/// The bytes that replace the `prev`-character frame on screen with `line`.
+/// The old frame is always fully gone, never appended to. With `ansi` that
+/// is carriage return + clear-to-end-of-line; a Windows console may print
+/// escape codes as text, so there the leftover is blanked with spaces.
+fn frame(line: &str, prev: usize, ansi: bool) -> String {
+    if ansi {
+        return format!("\r\x1b[K{line}");
+    }
+    let pad = " ".repeat(prev.saturating_sub(line.chars().count()));
+    if line.is_empty() {
+        // Clearing: leave the cursor at the start for whatever prints next.
+        format!("\r{pad}\r")
+    } else {
+        format!("\r{line}{pad}")
+    }
 }
 
 /// The frame as drawn: spinner, phase, detail, counters, elapsed time.
@@ -270,6 +291,11 @@ fn term_width() -> usize {
 /// Braille spinners need a UTF-8 terminal. An explicit non-UTF-8 locale gets
 /// the ASCII set; no locale set at all means a modern terminal, assume UTF-8.
 fn utf8_locale() -> bool {
+    // Windows has no locale variables; only Windows Terminal is known to
+    // have a font with the braille block.
+    if cfg!(windows) {
+        return std::env::var_os("WT_SESSION").is_some();
+    }
     for key in ["LC_ALL", "LC_CTYPE", "LANG"] {
         if let Ok(v) = std::env::var(key) {
             let v = v.to_ascii_uppercase();
@@ -295,6 +321,7 @@ mod tests {
             drawn: false,
             complete: false,
             unicode: true,
+            width: 0,
         }
     }
 
@@ -366,5 +393,14 @@ mod tests {
             seen.insert(render(&s).chars().next().unwrap());
         }
         assert_eq!(seen.len(), SPIN_UNICODE.len());
+    }
+
+    #[test]
+    fn a_frame_always_replaces_the_one_before() {
+        assert_eq!(frame("abc", 9, true), "\r\x1b[Kabc");
+        // Without escape codes the leftover is blanked by hand.
+        assert_eq!(frame("abc", 5, false), "\rabc  ");
+        assert_eq!(frame("abcdef", 3, false), "\rabcdef");
+        assert_eq!(frame("", 4, false), "\r    \r");
     }
 }

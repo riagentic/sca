@@ -359,23 +359,34 @@ fn read_range(path: &Path, off: u64, len: usize) -> Result<Vec<u8>> {
     Ok(v)
 }
 
-/// Read exactly `len` bytes at `off` from an open file. On Unix this is a
-/// positional read, so the cursor is untouched and parallel readers can share
-/// one handle without locking each other out.
+/// Read exactly `len` bytes at `off` from an open file. The read carries its
+/// own offset, so parallel readers share one handle without racing on the
+/// cursor (a seek followed by a read would hand one worker another's bytes).
 fn read_at(f: &File, path: &Path, off: u64, len: usize) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; len];
     #[cfg(unix)]
-    {
+    let read = {
         use std::os::unix::fs::FileExt;
         f.read_exact_at(&mut buf, off)
-            .with_context(|| format!("read {}", path.display()))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let mut g: &File = f;
-        g.seek(SeekFrom::Start(off))?;
-        g.read_exact(&mut buf)?;
-    }
+    };
+    #[cfg(windows)]
+    let read = {
+        use std::io::ErrorKind;
+        use std::os::windows::fs::FileExt;
+        let mut done = 0usize;
+        loop {
+            if done == len {
+                break Ok(());
+            }
+            match f.seek_read(&mut buf[done..], off + done as u64) {
+                Ok(0) => break Err(std::io::Error::from(ErrorKind::UnexpectedEof)),
+                Ok(n) => done += n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
+        }
+    };
+    read.with_context(|| format!("read {}", path.display()))?;
     Ok(buf)
 }
 
@@ -660,19 +671,60 @@ fn base_reader(root: &Path, progress: &Progress) -> Result<(Vec<PathBuf>, [u8; 3
     Ok((paths, *hasher.finalize().as_bytes()))
 }
 
-/// Bytes the OS says are available without swapping. Used only to size the
-/// worker pool; `None` on platforms without `/proc`.
+/// Memory the machine can spare, used only to size the worker pool and the
+/// decode preload: what is available now on Linux and Windows, the installed
+/// RAM on macOS (callers take half). `None` when the OS will not say.
 fn available_memory() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let text = fs::read_to_string("/proc/meminfo").ok()?;
-        for line in text.lines() {
-            if let Some(rest) = line.strip_prefix("MemAvailable:") {
-                let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
-                return Some(kb.saturating_mul(1024));
-            }
-        }
+        let line = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+        let kb: u64 = line.split_whitespace().next()?.parse().ok()?;
+        Some(kb.saturating_mul(1024))
     }
+    #[cfg(target_os = "macos")]
+    {
+        let mut bytes: u64 = 0;
+        let mut len = std::mem::size_of::<u64>();
+        // SAFETY: `hw.memsize` is a u64; `bytes` and `len` describe exactly
+        // that much writable memory, and nothing is being set.
+        let rc = unsafe {
+            libc::sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                (&raw mut bytes).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (rc == 0 && bytes > 0).then_some(bytes)
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32,
+            memory_load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page_file: u64,
+            avail_page_file: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended_virtual: u64,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+        }
+        // SAFETY: an all-zero MEMORYSTATUSEX is valid; `length` tells the
+        // call how much it may write, which is the size of the struct.
+        let mut status: MemoryStatusEx = unsafe { std::mem::zeroed() };
+        status.length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+        (ok && status.avail_phys > 0).then_some(status.avail_phys)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     None
 }
 
@@ -1451,6 +1503,11 @@ fn unpack_blobs(
         );
     }
     if !flat {
+        if cfg!(windows)
+            && let Some(e) = m.entries.iter().find(|e| !windows_safe(&e.name))
+        {
+            bail!("entry name {:?} cannot be created on Windows", e.name);
+        }
         fs::create_dir_all(dest).with_context(|| format!("create {}", dest.display()))?;
     }
 
@@ -1502,15 +1559,7 @@ fn unpack_blobs(
                     cache.get(e.chunks[0])?.to_vec()
                 };
                 hasher.update(&target);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::ffi::OsStrExt;
-                    let target = std::ffi::OsStr::from_bytes(&target);
-                    std::os::unix::fs::symlink(target, &path)
-                        .with_context(|| format!("symlink {}", path.display()))?;
-                }
-                #[cfg(not(unix))]
-                bail!("symlinks are only supported on unix in this build");
+                make_symlink(&target, &path)?;
                 raw += e.size;
                 progress.add(e.size);
             }
@@ -1520,7 +1569,11 @@ fn unpack_blobs(
         if e.kind == KIND_FILE && hash8_of(hasher) != e.hash {
             bail!("checksum mismatch for {}", e.name);
         }
-        apply_meta(&path, e);
+        // Not for symlinks: mode and time calls follow the link, and would
+        // change whatever it points at, inside the output or not.
+        if e.kind == KIND_FILE {
+            apply_meta(&path, e);
+        }
     }
 
     // Directory metadata last: writing children changes dir mtimes.
@@ -1726,9 +1779,53 @@ fn open_image(path: &Path) -> Result<(Manifest, Blobs<'static>)> {
     ))
 }
 
+/// Can this entry name be created on Windows without leaving the output
+/// directory? There `\` also separates parts and `:` names a drive or a
+/// stream, so both are refused (on Unix they are ordinary characters).
+fn windows_safe(name: &str) -> bool {
+    !name.contains(['\\', ':'])
+}
+
+/// Create the symlink an entry describes.
+#[cfg(unix)]
+fn make_symlink(target: &[u8], path: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), path)
+        .with_context(|| format!("symlink {}", path.display()))
+}
+
+/// Create the symlink an entry describes. Windows only allows this in
+/// Developer Mode or as administrator; elsewhere the link is reported and
+/// skipped, so one link does not make a whole archive impossible to unpack.
+#[cfg(windows)]
+fn make_symlink(target: &[u8], path: &Path) -> Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let target = PathBuf::from(String::from_utf8_lossy(target).replace('/', "\\"));
+    let to_dir = path.parent().is_some_and(|p| p.join(&target).is_dir());
+    let made = if to_dir {
+        symlink_dir(&target, path)
+    } else {
+        symlink_file(&target, path)
+    };
+    if let Err(e) = made {
+        eprintln!(
+            "warning: symlink {} was skipped ({e}); Windows needs Developer Mode or administrator rights to create links",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn make_symlink(_target: &[u8], path: &Path) -> Result<()> {
+    bail!("symlink {}: not supported on this platform", path.display())
+}
+
 fn apply_meta(path: &Path, e: &Entry) {
+    // Mode 0 means "packed where there are no mode bits" (a real Unix mode
+    // always carries the file type): keep what the OS gave the new file.
     #[cfg(unix)]
-    {
+    if e.perm != 0 {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(e.perm));
     }
@@ -2263,5 +2360,13 @@ mod tests {
         }
         assert_eq!(got, text.as_bytes());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_refuses_names_with_its_own_separators() {
+        for bad in ["a\\..\\x", "C:x", "a/b:stream"] {
+            assert!(!windows_safe(bad), "{bad:?}");
+        }
+        assert!(windows_safe("a/b c/d.txt"));
     }
 }

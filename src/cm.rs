@@ -231,8 +231,8 @@ impl Cm {
             h = (h << 8) | b as u64;
         }
         self.hist = h;
-        for i in 0..MN {
-            self.ctx[i] = hash_order(self.hist, ORDERS[i]);
+        for (ctx, &order) in self.ctx.iter_mut().zip(&ORDERS) {
+            *ctx = hash_order(self.hist, order);
         }
         self.c0 = 1;
         self.bp = 0;

@@ -10,15 +10,40 @@ env:
 
 jobs:
   check:
-    name: fmt + clippy + test
-    runs-on: ubuntu-latest
+    name: fmt + clippy + test + smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --release
+      - name: smoke
+        run: |
+          ./target/release/sca -V
+          d=$(mktemp -d)
+          head -c 200000 /dev/urandom > "$d/blob.bin"
+          ./target/release/sca "$d/blob.bin"
+          mv "$d/blob.bin" "$d/orig.bin"
+          ./target/release/sca "$d/blob.bin.sca"
+          cmp "$d/orig.bin" "$d/blob.bin"
+          mkdir -p "$d/tree/sub"
+          seq 1 50000 > "$d/tree/sub/n.txt"
+          cp "$d/orig.bin" "$d/tree/"
+          ./target/release/sca "$d/tree/"
+          mv "$d/tree" "$d/tree.orig"
+          ./target/release/sca "$d/tree.sca"
+          diff -r "$d/tree.orig" "$d/tree"
 
   msrv:
     name: MSRV (1.99)
@@ -47,21 +72,3 @@ jobs:
       - name: segment
         working-directory: fuzz
         run: cargo +nightly fuzz run segment -- -max_total_time=30 -timeout=10
-
-  release:
-    name: release build (linux x86_64)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release
-      - name: smoke
-        run: |
-          ./target/release/sca -V
-          d=$(mktemp -d)
-          head -c 200000 /dev/urandom > "$d/blob.bin"
-          ./target/release/sca "$d/blob.bin"
-          mv "$d/blob.bin" "$d/orig.bin"
-          ./target/release/sca "$d/blob.bin.sca"
-          cmp "$d/orig.bin" "$d/blob.bin"

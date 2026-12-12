@@ -1,0 +1,4 @@
+# Golden files and fuzz seeds are exact bytes on every platform.
+tests/golden/** -text
+fuzz/corpus/** -text
+src/prior/*.bin -text
