@@ -56,11 +56,13 @@ copy the unchanged runs, store only what changed. So a small edit costs the
 bytes it touched, not the chunk it sat in:
 
 ```
-$ sca --delta old/ new/     # four small edits, one 27 KiB file added
-new/ → new.sca   balanced   0.23s   [xz×1]
-  13.70 MiB → 1.58 KiB   8895.6×
-  ├ delta      99% came from the reference tree (10.25 MiB exact, 3.43 MiB diffed)
-  └ compress   27.71 KiB of new bytes → 980 B   29.0×   (zstd-19: 1.46 KiB, 1.53× more)
+$ sca --delta old/ new/
+new/ → new.sca   balanced   240ms   [zpaq×1]
+  9.74 MiB → 4.46 KiB   2238.1×
+  ├ delta      99% came from the reference tree (5.21 MiB exact, 4.52 MiB diffed)
+  ├ needs      3 files of old/ to unpack, unchanged: keep it
+  ├ compress   16.21 KiB of new bytes → 3.28 KiB   4.9×   (zstd-19: 3.81 KiB, 1.16× more)
+  └ metadata   1.18 KiB
 ```
 
 The delta is only kept when it is far smaller than the chunk it replaces, so a
@@ -72,7 +74,7 @@ Both directions use every core the work allows:
 
 - **Compression** packs independent segments in parallel. The default is one
   worker per core, capped by half of available RAM (a worker on a 16 MiB
-  segment needs about 350 MiB; one on a whole 256 MiB run about 2 GiB) and
+  segment needs about 460 MiB; one on a whole 256 MiB run about 2 GiB) and
   overridable with `-j`. Progress per segment is available with `-v`.
 - **Decompression** decodes segments in parallel and reads them from the
   archive on demand: the compressed image is never loaded whole, and `-l`
@@ -166,74 +168,68 @@ verification pass. Sizes are MiB; `zstd` is `tar | zstd -19 -T0`, `xz` is
 
 | input | raw | zstd-19 | xz-9 | `sca` | `sca --size` |
 |---|---|---|---|---|---|
-| JSON-lines logs, 24 files | 59.5 | 10.21 | 9.97 | **9.85** | **8.06** |
-| web access logs, 20 files | 57.2 | 6.67 | 6.59 | **6.58** | **4.36** |
-| CSV tables, 6 files | 28.6 | 7.51 | 7.04 | **5.51** | **5.51** |
-| books (English, Polish) | 55.6 | 12.29 | **11.89** | 12.25 | **11.15** |
-| x86-64 shared libraries | 100.0 | 31.83 | 28.47 | **28.29** | **26.89** |
-| Silesia corpus (mixed) | 202.1 | 50.53 | 46.49 | 46.49 | **44.11** |
-| Rust source, 14,600 files | 164.9 | 15.37 | 14.49 | **14.42** | **14.42** |
-| random bytes (like media) | 64.0 | 64.01 | 64.01 | 64.00 | 64.00 |
+| JSON-lines logs | 59.5 | 7.43 | 6.87 | **5.70** | **5.70** |
+| web access logs | 57.2 | 5.72 | 5.69 | **5.67** | **3.08** |
+| CSV tables | 28.6 | 5.34 | 4.49 | **2.98** | **2.97** |
+| books (plain text) | 55.6 | 12.29 | **11.89** | 12.25 | **8.83** |
+| x86-64 libraries | 100.1 | 29.59 | 26.48 | **26.18** | **23.24** |
+| Silesia corpus (mixed) | 202.1 | 50.53 | 46.50 | **46.49** | **38.53** |
+| Rust source, 7,500 files | 150.1 | 9.83 | 9.34 | **9.24** | **7.38** |
+| random bytes (like media) | 64.0 | 64.00 | 64.00 | 64.00 | 64.00 |
 
 **Time**, pack / unpack in seconds:
 
 | input | zstd-19 | xz-9 | `sca` | `sca --size` |
 |---|---|---|---|---|
-| JSON-lines logs | 15.9 / 0.06 | 32.9 / 0.46 | 36.1 / 0.07 | 52.5 / 24.7 |
-| web access logs | 11.9 / 0.03 | 23.6 / 0.30 | 38.9 / 0.08 | 46.1 / 15.5 |
-| CSV tables | 21.8 / 0.05 | 25.0 / 0.38 | 19.3 / 0.41 | 21.7 / 0.39 |
-| books | 15.0 / 0.04 | 34.8 / 0.44 | 27.6 / 0.08 | 62.1 / 26.4 |
-| shared libraries | 13.3 / 0.14 | 49.4 / 1.53 | 20.4 / 0.37 | 81.8 / 1.29 |
-| Silesia corpus | 26.9 / 0.20 | 86.6 / 1.93 | 40.7 / 0.33 | 148.9 / 23.5 |
-| Rust source | 8.8 / 0.39 | 41.6 / 0.78 | 52.1 / 0.84 | 70.6 / 1.19 |
-| random bytes | 10.7 / 0.04 | 29.4 / 0.05 | 0.25 / 0.03 | 0.19 / 0.03 |
+| JSON-lines logs | 22.7 / 0.06 | 47.2 / 0.39 | 26.7 / 0.12 | 36.8 / 0.10 |
+| web access logs | 22.4 / 0.04 | 41.8 / 0.44 | 22.5 / 0.12 | 56.7 / 41.7 |
+| CSV tables | 31.3 / 0.09 | 28.7 / 0.24 | 16.0 / 0.20 | 15.8 / 0.17 |
+| books | 12.1 / 0.04 | 34.0 / 0.48 | 25.5 / 0.07 | 51.4 / 32.9 |
+| x86-64 libraries | 12.6 / 0.15 | 54.9 / 1.17 | 17.5 / 2.25 | 125.3 / 62.9 |
+| Silesia corpus | 22.8 / 0.20 | 83.0 / 1.77 | 32.5 / 0.25 | 132.8 / 47.9 |
+| Rust source | 12.9 / 0.39 | 45.8 / 0.61 | 34.7 / 0.57 | 64.7 / 34.6 |
+| random bytes | 9.5 / 0.03 | 26.7 / 0.04 | 0.2 / 0.03 | 0.2 / 0.03 |
+
+The machine was busy with other work, so read the times as rough.
 
 **`--time`** against `tar | zstd -3 -T0`, size in MiB and pack seconds:
 
 | input | zstd-3 | `sca --time` |
 |---|---|---|
-| JSON-lines logs | 13.61 / 0.06 | 13.65 / 0.13 |
-| CSV tables | 9.68 / 0.05 | **7.35** / 0.45 |
-| books | 16.92 / 0.06 | 16.96 / 0.17 |
-| shared libraries | 39.79 / 0.09 | **39.32** / 0.26 |
-| Silesia corpus | 63.47 / 0.16 | **63.35** / 0.48 |
-| Rust source | 24.34 / 0.15 | **21.76** / 0.42 |
+| JSON-lines logs | 10.65 / 0.05 | **9.11** / 0.2 |
+| CSV tables | 7.84 / 0.04 | **4.63** / 0.4 |
+| books | 16.92 / 0.06 | 16.96 / 0.1 |
+| Silesia corpus | 63.47 / 0.16 | **63.35** / 0.3 |
 
-**Differential mode**, measured on v0.9.1 (13.7 MB tree: eight JSON logs, two CSVs, two documents;
-four small edits — one log line inserted, one CSV cell changed, 20 rows
-appended, one paragraph added — plus one 27 KiB file added and one 200 KiB file
-deleted):
+**Differential mode** on a 9.7 MiB tree of two JSON logs and a CSV table: a line
+appended to one, a line replaced in another, one 16 KiB source file added.
 
-| | size | wall clock |
-|---|---|---|
-| `tar \| zstd-19` | 1.35 MiB | 3.8 s |
-| `tar \| xz-9` | 1.19 MiB | 4.0 s |
-| `sca --balanced` | 1.18 MiB | 6.3 s |
-| **`sca --delta old/ new/`** | **1.58 KiB** | 0.26 s |
+| | size |
+|---|---|
+| `tar \| zstd-19` | 1.60 MiB |
+| `tar \| xz-9` | 1.40 MiB |
+| **`sca --delta old/ new/`** | **4.46 KiB** |
 
 **What this says honestly:**
 
-- **Never larger than zstd-19.** The default beat it on every input above,
-  by 0.3% (books) to 27% (CSV). That is checked per segment, not hoped for.
-  The header and file list come on top: about 200 bytes for one file, so a
-  file that is tiny or does not compress can end up larger than a bare `.zst`.
+- **Never larger than zstd-19.** The default beat it on every compressible input
+  above, by 0.3% (books) to 44% (CSV). That is checked per segment, not hoped
+  for. The header, file list and note come on top: 100 bytes to about 1 KB for
+  one file, so a file that is tiny or does not compress can end up larger than a
+  bare `.zst`.
 - **Against xz-9 the default is a tie or a win, with one exception**: large
-  plain text, where it is 3% larger. It packs faster than xz on four of the
-  seven compressible inputs (not on logs or a source tree), and unpacks up
-  to 6x faster wherever the input was cut into segments, because they
-  decode in parallel.
-- **`--size` is the smallest of the four on every input**: 5-34% under xz on
-  logs, text and binaries. The price is unpacking: where `cm2` wins, an
-  archive unpacks in tens of seconds instead of a fraction of one.
-- **Packing is not faster than zstd.** `zstd -19 -T0` packs most of these
-  inputs sooner than the default, and `zstd -3` is 2-9x quicker than
-  `--time`, which reads every file twice (once to dedupe). `--time` is as
-  small or smaller.
-- **Structured data is where the default wins big**: the column transpose
-  puts CSV 22% under xz, still one command.
+  plain text, where it is 3% larger.
+- **`--size` is the smallest on every compressible input**: 12-46% under xz. The
+  price is unpacking: where zpaq wins, an archive unpacks in up to a minute
+  instead of a second.
+- **Packing is not faster than zstd.** `zstd -19 -T0` packs most of these inputs
+  sooner than the default, and `zstd -3` is quicker than `--time`, which reads
+  every file twice (once to dedupe).
+- **Structured data is where the default wins big**: the column transpose puts
+  CSV 34% under xz, still one command.
 - **Already-compressed data costs nothing**: it is recognised and stored.
-- **Delta is the real win**: four small edits in 13.7 MB cost 1.6 KiB, not
-  1.2 MB, because almost nothing has to be compressed.
+- **Delta is the real win**: small edits in 9.7 MiB cost 4.5 KiB, not 1.4 MiB,
+  because almost nothing has to be compressed.
 
 ## Limitations
 

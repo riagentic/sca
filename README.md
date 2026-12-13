@@ -46,18 +46,19 @@ Sizes in MiB, smaller is better.
 
 | input | raw | zstd-19 | xz-9 | `sca` | `sca --size` |
 |---|---|---|---|---|---|
-| JSON-lines logs | 59.5 | 10.21 | 9.97 | **9.85** | **8.06** |
-| web access logs | 57.2 | 6.67 | 6.59 | **6.58** | **4.36** |
-| CSV tables | 28.6 | 7.51 | 7.04 | **5.51** | **5.51** |
-| books (plain text) | 55.6 | 12.29 | **11.89** | 12.25 | **11.15** |
-| x86-64 libraries | 100.0 | 31.83 | 28.47 | **28.29** | **26.89** |
-| Silesia corpus (mixed) | 202.1 | 50.53 | 46.49 | 46.49 | **44.11** |
-| Rust source, 14,600 files | 164.9 | 15.37 | 14.49 | **14.42** | **14.42** |
+| JSON-lines logs | 59.5 | 7.43 | 6.87 | **5.70** | **5.70** |
+| web access logs | 57.2 | 5.72 | 5.69 | **5.67** | **3.08** |
+| CSV tables | 28.6 | 5.34 | 4.49 | **2.98** | **2.97** |
+| books (plain text) | 55.6 | 12.29 | **11.89** | 12.25 | **8.83** |
+| x86-64 libraries | 100.1 | 29.59 | 26.48 | **26.18** | **23.24** |
+| Silesia corpus (mixed) | 202.1 | 50.53 | 46.50 | **46.49** | **38.53** |
+| Rust source, 7,500 files | 150.1 | 9.83 | 9.34 | **9.24** | **7.38** |
 
 The zstd-19 bound is checked on every segment while packing. It covers the
-data; names, dates and checksums add about 200 bytes for one file, which shows
-only on files that are tiny or do not compress. `zstd` packs sooner; `sca` trades pack time for
-size.
+data; names, dates, checksums and the unpack note add 100 bytes to about 1 KB, which
+shows only on files that are tiny or do not compress. `zstd` packs sooner; `sca`
+trades pack time for size, and `--size` also unpacks slowly (up to a minute on
+these inputs).
 
 ## Safe
 
