@@ -45,6 +45,11 @@ jobs:
           ./target/release/sca "$d/tree.sca"
           diff -r "$d/tree.orig" "$d/tree"
 
+      - name: sca.exe needs nothing that a clean Windows lacks
+        if: runner.os == 'Windows'
+        run: |
+          if grep -aiq 'vcruntime140\|api-ms-win-crt' target/release/sca.exe; then exit 1; fi
+
   install:
     name: install the latest release (${{ matrix.os }})
     strategy:

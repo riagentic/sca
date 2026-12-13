@@ -1,0 +1,4 @@
+# VCRUNTIME140.dll is not part of Windows: link it in, or sca.exe does not
+# start on a clean machine.
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-C", "target-feature=+crt-static"]
