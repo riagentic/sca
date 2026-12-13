@@ -48,6 +48,12 @@ fn ok(out: std::process::Output) {
     );
 }
 
+/// Where the data region of an archive ends and its note begins.
+fn data_end(image: &[u8]) -> usize {
+    let (m, start) = sca::container::decode_header(image).unwrap();
+    start + m.data_len as usize
+}
+
 #[test]
 fn directory_roundtrip() {
     let t = Temp::new("dir");
@@ -112,8 +118,8 @@ fn corrupt_archive_is_rejected() {
 
     let arch = PathBuf::from(format!("{}.sca", f.display()));
     let mut bytes = fs::read(&arch).unwrap();
-    let mid = bytes.len() / 2;
-    bytes[mid] ^= 0xff;
+    let last = data_end(&bytes) - 1;
+    bytes[last] ^= 0xff;
     fs::write(&arch, &bytes).unwrap();
 
     let out = sca(&["-q", "-t", arch.to_str().unwrap()]);
@@ -272,7 +278,7 @@ fn corrupt_delta_is_rejected() {
     ]));
     let arch = PathBuf::from(format!("{}.sca", new.display()));
     let mut bytes = fs::read(&arch).unwrap();
-    let last = bytes.len() - 10;
+    let last = data_end(&bytes) - 1;
     bytes[last] ^= 0xff;
     fs::write(&arch, &bytes).unwrap();
 
@@ -477,115 +483,168 @@ fn piped_output_carries_no_progress_escapes() {
     );
 }
 
-/// An archive written by v0.9.1 (engine 6, `cm`) must stay decodable forever:
-/// the golden pair in tests/golden/ is the contract. The .sca was packed by
-/// the v0.9.1 release binary; the .txt is its exact content.
-#[test]
-fn v0_9_1_cm_archive_still_decodes() {
-    let t = Temp::new("golden");
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
-    fs::copy(golden.join("v0.9.1-cm.sca"), t.path().join("v0.9.1-cm.sca")).unwrap();
-    ok(sca(&[
-        "-q",
-        t.path().join("v0.9.1-cm.sca").to_str().unwrap(),
-    ]));
-    let want = fs::read(golden.join("v0.9.1-cm.txt")).unwrap();
-    // Decode restores <archive path> minus ".sca".
-    let got = fs::read(t.path().join("v0.9.1-cm")).unwrap();
-    assert_eq!(got, want);
-}
-
 fn golden_file(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(name)
 }
 
-/// Archives written by v0.10.0 — one per reachable selection — must stay
-/// decodable forever. Each golden is paired with the exact bytes that
-/// produced it; decode output is named after the archive.
+/// Archives of format 1, one per way to store data, must unpack for ever.
 #[test]
-fn v0_10_0_cm2_archive_still_decodes() {
-    let t = Temp::new("g-cm2");
-    fs::copy(
-        golden_file("v0.10.0-cm2.sca"),
-        t.path().join("v0.10.0-cm2.sca"),
-    )
-    .unwrap();
-    ok(sca(&[
-        "-q",
-        t.path().join("v0.10.0-cm2.sca").to_str().unwrap(),
-    ]));
-    // Same 32 KiB log as the v0.9.1 golden, repacked by cm2.
-    assert_eq!(
-        fs::read(t.path().join("v0.10.0-cm2")).unwrap(),
-        fs::read(golden_file("v0.9.1-cm.txt")).unwrap()
-    );
-}
-
-#[test]
-fn v0_10_0_store_archive_still_decodes() {
-    let t = Temp::new("g-store");
-    fs::copy(
-        golden_file("v0.10.0-store.sca"),
-        t.path().join("v0.10.0-store.sca"),
-    )
-    .unwrap();
-    ok(sca(&[
-        "-q",
-        t.path().join("v0.10.0-store.sca").to_str().unwrap(),
-    ]));
-    assert_eq!(
-        fs::read(t.path().join("v0.10.0-store")).unwrap(),
-        fs::read(golden_file("v0.10.0-store.bin")).unwrap()
-    );
-}
-
-#[test]
-fn v0_10_0_transpose_archive_still_decodes() {
-    let t = Temp::new("g-transpose");
-    fs::copy(
-        golden_file("v0.10.0-transpose.sca"),
-        t.path().join("v0.10.0-transpose.sca"),
-    )
-    .unwrap();
-    ok(sca(&[
-        "-q",
-        t.path().join("v0.10.0-transpose.sca").to_str().unwrap(),
-    ]));
-    assert_eq!(
-        fs::read(t.path().join("v0.10.0-transpose/data.csv")).unwrap(),
-        fs::read(golden_file("v0.10.0-transpose-data.csv")).unwrap()
-    );
-}
-
-#[test]
-fn v0_10_0_delta_archive_still_decodes() {
-    let t = Temp::new("g-delta");
-    // The reference tree must be present, byte-identical to the one packed.
-    let base = t.path().join("delta-base");
-    fs::create_dir(&base).unwrap();
-    for f in ["a.txt", "b.txt"] {
-        fs::copy(golden_file(&format!("delta-base/{f}")), base.join(f)).unwrap();
+fn golden_archives_still_unpack() {
+    let t = Temp::new("golden");
+    for name in ["store", "time", "balanced", "size", "columns"] {
+        let arch = t.path().join(format!("{name}.sca"));
+        fs::copy(golden_file(&format!("{name}.sca")), &arch).unwrap();
+        ok(sca(&["-q", arch.to_str().unwrap()]));
+        let want = golden_file(if name == "store" {
+            "store.bin"
+        } else if name == "columns" {
+            "table.csv"
+        } else {
+            "log.txt"
+        });
+        assert_eq!(
+            fs::read(t.path().join(name)).unwrap(),
+            fs::read(want).unwrap()
+        );
     }
-    fs::copy(
-        golden_file("v0.10.0-delta.sca"),
-        t.path().join("v0.10.0-delta.sca"),
-    )
-    .unwrap();
+    let arch = t.path().join("delta.sca");
+    fs::copy(golden_file("delta.sca"), &arch).unwrap();
+    let base = golden_file("delta-base");
     ok(sca(&[
         "-q",
         "--delta",
         base.to_str().unwrap(),
-        t.path().join("v0.10.0-delta.sca").to_str().unwrap(),
+        arch.to_str().unwrap(),
     ]));
     for f in ["a.txt", "b.txt"] {
-        assert_eq!(
-            fs::read(t.path().join("v0.10.0-delta").join(f)).unwrap(),
-            fs::read(golden_file(&format!("delta-new/{f}"))).unwrap(),
-            "{f} differs after delta decode"
-        );
+        let want = fs::read(golden_file("delta-new").join(f)).unwrap();
+        assert_eq!(fs::read(t.path().join("delta").join(f)).unwrap(), want);
     }
+}
+
+/// A delta needs the reference files it uses, and only those.
+#[test]
+fn delta_needs_only_the_files_it_uses() {
+    let t = Temp::new("needs");
+    let (old, new) = (t.path().join("old"), t.path().join("new"));
+    fs::create_dir_all(old.join("sub")).unwrap();
+    fs::create_dir_all(new.join("sub")).unwrap();
+    let text = noisy_log(20_000);
+    fs::write(old.join("sub/used.log"), &text).unwrap();
+    fs::write(old.join("other"), b"unrelated").unwrap();
+    fs::write(new.join("sub/used.log"), text.clone() + "one more\n").unwrap();
+    let (old_s, arch) = (old.to_str().unwrap(), t.path().join("new.sca"));
+    let out = sca(&["--delta", old_s, new.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("needs      1 file of "));
+    ok(out);
+
+    fs::write(old.join("other"), b"changed").unwrap();
+    fs::write(old.join("added"), b"new").unwrap();
+    ok(sca(&["-q", "-t", "--delta", old_s, arch.to_str().unwrap()]));
+
+    fs::write(old.join("sub/used.log"), "x".to_owned() + &text).unwrap();
+    let out = sca(&["-q", "-t", "--delta", old_s, arch.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success() && err.contains("used.log changed"),
+        "{err}"
+    );
+
+    fs::remove_file(old.join("sub/used.log")).unwrap();
+    let out = sca(&["-q", "-t", "--delta", old_s, arch.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success() && err.contains("used.log"), "{err}");
+}
+
+/// Log lines with random fields: what zpaq is best at.
+fn noisy_log(lines: usize) -> String {
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    (0..lines)
+        .map(|i| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let level = ["INFO", "WARN", "ERROR"][(x % 3) as usize];
+            let (id, ms) = (x >> 8 & 0xf_ffff, x >> 40 & 0x3ff);
+            format!(
+                "12:{:02}:{:02} {level} request id={id} took {ms}ms\n",
+                i / 60 % 60,
+                i % 60
+            )
+        })
+        .collect()
+}
+
+/// Unix names are bytes. These two used to become the same name, and the
+/// archive could not be unpacked.
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_are_not_utf8_survive() {
+    use std::os::unix::ffi::OsStrExt;
+    let name = |b: &'static [u8]| std::ffi::OsStr::from_bytes(b);
+    let t = Temp::new("names");
+    let src = t.path().join("src");
+    let dir = src.join(name(b"dir\xff"));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(src.join(name(b"a\xe9")), b"one").unwrap();
+    fs::write(src.join(name(b"a\xe8")), b"two").unwrap();
+    fs::write(dir.join("plain"), b"three").unwrap();
+    let arch = t.path().join("src.sca");
+    ok(sca(&["-q", src.to_str().unwrap()]));
+    ok(sca(&["-l", arch.to_str().unwrap()]));
+    fs::remove_dir_all(&src).unwrap();
+    ok(sca(&["-q", arch.to_str().unwrap()]));
+    assert_eq!(fs::read(src.join(name(b"a\xe9"))).unwrap(), b"one");
+    assert_eq!(fs::read(src.join(name(b"a\xe8"))).unwrap(), b"two");
+    assert_eq!(fs::read(dir.join("plain")).unwrap(), b"three");
+}
+
+#[test]
+fn a_later_format_asks_for_a_newer_sca() {
+    let t = Temp::new("future");
+    let f = t.path().join("a.txt");
+    fs::write(&f, b"hello").unwrap();
+    ok(sca(&["-q", f.to_str().unwrap()]));
+    let arch = t.path().join("a.txt.sca");
+    let mut image = fs::read(&arch).unwrap();
+    image[4] = 99;
+    fs::write(&arch, &image).unwrap();
+    let out = sca(&["-t", arch.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("made by a newer sca (format 99)"));
+}
+
+/// Every archive ends by saying how to unpack it without sca: the layout when
+/// that fits, one line when nothing else does.
+#[test]
+fn every_archive_explains_itself() {
+    let t = Temp::new("note");
+    let src = t.path().join("x.log");
+    let arch = t.path().join("x.log.sca");
+    let has = |image: &[u8], text: &[u8]| image.windows(text.len()).any(|w| w == text);
+    let mut seen = std::collections::BTreeSet::new();
+    for (lines, mode) in [0, 20, 200, 2_000, 8_000]
+        .into_iter()
+        .flat_map(|n| ["--time", "--balanced", "--size"].map(|m| (n, m)))
+    {
+        let text = noisy_log(lines);
+        fs::write(&src, &text).unwrap();
+        let out = sca(&["-f", mode, src.to_str().unwrap()]);
+        let receipt = String::from_utf8_lossy(&out.stdout).into_owned();
+        ok(out);
+        let image = fs::read(&arch).unwrap();
+        let steps = has(&image, b"\n\nTo unpack this without sca, read: tail -c ");
+        let hint = has(&image, b"\nSCA: file list at byte ");
+        assert!(steps != hint, "exactly one note: {receipt}");
+        assert!(receipt.contains("metadata"), "{receipt}");
+        seen.insert(steps);
+        fs::remove_file(&src).unwrap();
+        ok(sca(&["-q", arch.to_str().unwrap()]));
+        assert_eq!(fs::read_to_string(&src).unwrap(), text);
+    }
+    assert_eq!(seen.len(), 2, "both kinds must occur");
 }
 
 #[test]

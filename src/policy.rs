@@ -15,15 +15,6 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn from_u8(v: u8) -> Option<Self> {
-        Some(match v {
-            0 => Mode::Time,
-            1 => Mode::Balanced,
-            2 => Mode::Size,
-            _ => return None,
-        })
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Mode::Time => "time",
@@ -33,20 +24,20 @@ impl Mode {
     }
 }
 
-/// Above this size a segment is left to xz: a local predictor cannot see
-/// the long-range matches that dominate a large block, brotli's window ends
-/// here, and xz's 64 MiB dictionary keeps paying. Measured: cm wins a 10 MiB
-/// slice by 0.7% and loses a 95 MiB file to xz by 5%. It is also the size
-/// segments are cut to when nothing ties them together.
-pub const CM_MAX_SEGMENT: usize = 16 << 20;
+/// Above this size a segment is left to xz: zpaq cannot see the long-range
+/// matches that dominate a large block and takes a minute for it, brotli's
+/// window ends here, and xz's 64 MiB dictionary keeps paying. It is also the
+/// size segments are cut to when nothing ties them together.
+pub const MAX_MEASURED: usize = 16 << 20;
 
-/// The native engine decodes as slowly as it encodes (about 1.5 s per MiB;
-/// the LZ engines decode tens of times faster). The default mode therefore
-/// only lets it have segments small enough to decode in about a second, and
-/// only when its probe wins by `CM_MARGIN` percent. `--size` has no such
-/// limits: there the smallest output wins.
-const CM_QUICK_DECODE: usize = 1 << 20;
-const CM_MARGIN: usize = 2;
+/// zpaq decodes as slowly as it encodes: about 0.7 s per MiB at level 4, 2 s
+/// at level 5, where the others take milliseconds. So the default only lets it
+/// have segments that decode in a second or two, and only when its probe wins
+/// by `SLOW_MARGIN` percent. `--size` has no such limits: there the smallest
+/// output wins.
+const QUICK_LEVEL_5: usize = 1 << 20;
+const QUICK_LEVEL_4: usize = 2 << 20;
+const SLOW_MARGIN: usize = 2;
 
 /// Probe budget per segment: 1 MiB in two contiguous windows.
 ///
@@ -67,10 +58,12 @@ pub fn sample(chunk: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A compressed segment: the engine and its output.
+pub type Packed = (Engine, Vec<u8>);
+
 pub struct Chooser {
     mode: Mode,
     all: Vec<Candidate>,
-    dict: Option<Vec<u8>>,
 }
 
 const STORE: Candidate = Candidate {
@@ -78,25 +71,24 @@ const STORE: Candidate = Candidate {
     level: 0,
 };
 
-fn is_cm(c: &Candidate) -> bool {
-    matches!(c.engine, Engine::Cm | Engine::Cm2)
-}
-
 impl Chooser {
-    pub fn new(mode: Mode, dict: Option<Vec<u8>>) -> Self {
+    pub fn new(mode: Mode) -> Self {
         Self {
             mode,
-            all: candidates(mode, dict.is_some()),
-            dict,
+            all: candidates(mode),
         }
     }
 
-    /// The candidates worth running on a segment of `len` bytes: past the
-    /// cap only xz (in its variants) has a window that still covers it.
+    /// The candidates worth running on a segment of `len` bytes.
     fn allowed(&self, len: usize) -> impl Iterator<Item = Candidate> + '_ {
-        let quick = self.mode == Mode::Size || len <= CM_QUICK_DECODE;
         self.all.iter().copied().filter(move |c| {
-            (len <= CM_MAX_SEGMENT || c.engine == Engine::Xz) && (quick || !is_cm(c))
+            let limit = match (c.engine, self.mode, c.level) {
+                (Engine::Xz, ..) => usize::MAX,
+                (Engine::Zpaq, Mode::Balanced, 5) => QUICK_LEVEL_5,
+                (Engine::Zpaq, Mode::Balanced, _) => QUICK_LEVEL_4,
+                _ => MAX_MEASURED,
+            };
+            len <= limit
         })
     }
 
@@ -104,7 +96,7 @@ impl Chooser {
     /// beats store on such data, so the expensive candidates are pointless.
     fn flat(&self, probe: &[u8]) -> bool {
         Engine::Zstd
-            .compress(probe, 1, self.dict.as_deref())
+            .compress(probe, 1)
             .map(|v| v.len() * 100 >= probe.len() * 97)
             .unwrap_or(false)
     }
@@ -129,33 +121,29 @@ impl Chooser {
             .collect::<Vec<_>>()
             .into_par_iter()
             .map(|c| {
-                let len = c
-                    .engine
-                    .compress(probe, c.level, self.dict.as_deref())
-                    .map(|v| v.len())
-                    .unwrap_or(usize::MAX);
-                (c, len)
+                let len = c.engine.compress(probe, c.level).map(|v| v.len());
+                (c, len.unwrap_or(usize::MAX))
             })
             .collect();
         // Ties go to the earlier candidate, so the choice is deterministic.
-        let best = |cm: bool| {
+        let best = |slow: bool| {
             scored
                 .iter()
-                .filter(|(c, _)| is_cm(c) == cm)
+                .filter(|(c, _)| (c.engine == Engine::Zpaq) == slow)
                 .min_by_key(|(_, len)| *len)
                 .copied()
         };
         match (best(true), best(false)) {
-            (Some(cm), Some(lz)) if cm.1 * 100 >= lz.1 * (100 - CM_MARGIN) => lz,
-            (Some(cm), _) => cm,
-            (None, Some(lz)) => lz,
+            (Some(slow), Some(fast)) if slow.1 * 100 >= fast.1 * (100 - SLOW_MARGIN) => fast,
+            (Some(slow), _) => slow,
+            (None, Some(fast)) => fast,
             (None, None) => (self.all[0], usize::MAX),
         }
     }
 
     /// Compress one segment with a candidate chosen elsewhere.
-    pub fn compress_with(&self, chunk: &[u8], c: Candidate) -> (Engine, Vec<u8>) {
-        match c.engine.compress(chunk, c.level, self.dict.as_deref()) {
+    pub fn compress_with(&self, chunk: &[u8], c: Candidate) -> Packed {
+        match c.engine.compress(chunk, c.level) {
             Ok(out) if out.len() < chunk.len() => (c.engine, out),
             _ => (Engine::Store, chunk.to_vec()),
         }
@@ -164,24 +152,26 @@ impl Chooser {
     /// `--size`: run every candidate for real and keep the smallest. Past the
     /// cap that would be several passes of xz-9 over hundreds of MiB, so there
     /// the probe names the one xz variant to run.
-    pub fn compress_all(&self, chunk: &[u8]) -> (Engine, Vec<u8>) {
-        if chunk.len() > CM_MAX_SEGMENT {
-            let (c, _) = self.pick_on(chunk, &sample(chunk));
-            return self.compress_with(chunk, c);
+    pub fn compress_all(&self, chunk: &[u8], probe: &[u8]) -> Packed {
+        if chunk.len() > MAX_MEASURED {
+            let (c, _) = self.pick_on(chunk, probe);
+            // On columns zstd-19 can beat xz, whatever the probe said.
+            let (best, zstd) = rayon::join(
+                || self.compress_with(chunk, c),
+                || crate::engines::zstd19(chunk).ok(),
+            );
+            return match zstd {
+                Some(z) if z.len() < best.1.len() => (Engine::Zstd, z),
+                _ => best,
+            };
         }
-        let outs: Vec<(Engine, Vec<u8>)> = self
-            .allowed(chunk.len())
+        self.allowed(chunk.len())
             .collect::<Vec<_>>()
             .into_par_iter()
-            .filter_map(|c| {
-                let out = c.engine.compress(chunk, c.level, self.dict.as_deref());
-                out.ok().map(|out| (c.engine, out))
-            })
-            .collect();
-        match outs.into_iter().min_by_key(|(_, out)| out.len()) {
-            Some((e, out)) if out.len() < chunk.len() => (e, out),
-            _ => (Engine::Store, chunk.to_vec()),
-        }
+            .filter_map(|c| Some((c.engine, c.engine.compress(chunk, c.level).ok()?)))
+            .min_by_key(|(_, out)| out.len())
+            .filter(|(_, out)| out.len() < chunk.len())
+            .unwrap_or_else(|| (Engine::Store, chunk.to_vec()))
     }
 }
 
@@ -205,7 +195,7 @@ mod tests {
 
     #[test]
     fn repetitive_data_picks_a_compressor() {
-        let ch = Chooser::new(Mode::Balanced, None);
+        let ch = Chooser::new(Mode::Balanced);
         let data = "the quick brown fox jumps over the lazy dog\n".repeat(20_000);
         let bytes = data.as_bytes();
         let (c, _) = ch.pick_on(bytes, &sample(bytes));
@@ -232,13 +222,13 @@ mod tests {
         // Big segments normally go straight to xz for its 64 MiB window. On
         // random bytes that costs minutes and then stores anyway, so a cheap
         // probe has to stop it. `--time` must not pick xz at all.
-        let chunk = noise(CM_MAX_SEGMENT + 1);
+        let chunk = noise(MAX_MEASURED + 1);
         let probe = sample(&chunk);
-        let (c, _) = Chooser::new(Mode::Balanced, None).pick_on(&chunk, &probe);
+        let c = Chooser::new(Mode::Balanced).pick_on(&chunk, &probe).0;
         assert_eq!(c.engine, Engine::Store);
-        let (c, _) = Chooser::new(Mode::Time, None).pick_on(&chunk, &probe);
+        let (c, _) = Chooser::new(Mode::Time).pick_on(&chunk, &probe);
         assert_eq!(c.engine, Engine::Store);
-        let (engine, out) = Chooser::new(Mode::Size, None).compress_all(&chunk);
+        let (engine, out) = Chooser::new(Mode::Size).compress_all(&chunk, &sample(&chunk));
         assert_eq!(engine, Engine::Store);
         assert_eq!(out.len(), chunk.len());
     }
@@ -247,32 +237,35 @@ mod tests {
     fn large_compressible_data_still_uses_xz() {
         let chunk = b"the quick brown fox jumps over the lazy dog\n".repeat(400_000);
         let probe = sample(&chunk);
-        let (c, _) = Chooser::new(Mode::Balanced, None).pick_on(&chunk, &probe);
+        let c = Chooser::new(Mode::Balanced).pick_on(&chunk, &probe).0;
         assert_eq!(c.engine, Engine::Xz);
     }
 
     #[test]
     fn random_data_falls_back_to_store() {
-        let ch = Chooser::new(Mode::Size, None);
+        let ch = Chooser::new(Mode::Size);
         // blake3 output: incompressible by construction.
         let data: Vec<u8> = (0..64u32 * 1024)
             .map(|i| blake3::hash(&i.to_le_bytes()).as_bytes()[0])
             .collect();
-        let (engine, out) = ch.compress_all(&data);
+        let (engine, out) = ch.compress_all(&data, &sample(&data));
         assert_eq!(engine, Engine::Store);
         assert_eq!(out.len(), data.len());
     }
 
-    /// The native engine decodes slowly, so the default keeps it to small
-    /// segments; `--size` lets it win wherever it is smallest.
+    /// zpaq decodes slowly, so the default keeps it to small segments;
+    /// `--size` lets it win wherever it is smallest.
     #[test]
-    fn default_keeps_the_native_engine_to_small_segments() {
-        let balanced = Chooser::new(Mode::Balanced, None);
-        let size = Chooser::new(Mode::Size, None);
-        let has_cm = |ch: &Chooser, len| ch.allowed(len).any(|c| is_cm(&c));
-        assert!(has_cm(&balanced, CM_QUICK_DECODE));
-        assert!(!has_cm(&balanced, CM_QUICK_DECODE + 1));
-        assert!(has_cm(&size, CM_MAX_SEGMENT));
-        assert!(!has_cm(&size, CM_MAX_SEGMENT + 1));
+    fn default_keeps_zpaq_to_small_segments() {
+        let levels = |mode, len| -> Vec<i32> {
+            let ch = Chooser::new(mode);
+            let zpaq = ch.allowed(len).filter(|c| c.engine == Engine::Zpaq);
+            zpaq.map(|c| c.level).collect()
+        };
+        assert_eq!(levels(Mode::Balanced, QUICK_LEVEL_5), [5, 4]);
+        assert_eq!(levels(Mode::Balanced, QUICK_LEVEL_4), [4]);
+        assert!(levels(Mode::Balanced, QUICK_LEVEL_4 + 1).is_empty());
+        assert_eq!(levels(Mode::Size, MAX_MEASURED), [5, 4]);
+        assert!(levels(Mode::Size, MAX_MEASURED + 1).is_empty());
     }
 }

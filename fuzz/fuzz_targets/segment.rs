@@ -1,4 +1,4 @@
-//! Fuzz one engine payload: byte 0 picks the engine (stable ids 0-7),
+//! Fuzz one engine payload: byte 0 is the engine id,
 //! the rest is the payload. Every engine must return Err on garbage,
 //! never panic or read out of bounds.
 //!
@@ -20,6 +20,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let payload = &data[5..];
-    let orig_len = payload.len() * 16 + 64;
-    let _ = engine.decompress(payload, orig_len, None);
+    // zpaq spends its time per byte, so a few KiB keep the runs coming.
+    let orig_len = (payload.len() * 16 + 64).min(4096);
+    let _ = engine.decompress(payload, orig_len);
 });

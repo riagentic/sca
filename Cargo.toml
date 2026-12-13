@@ -8,7 +8,7 @@ description = "Smart compact archive: one command, never larger than zstd-19"
 repository = "https://github.com/riagentic/sca"
 authors = ["riagentic <262168319+riagentic@users.noreply.github.com>"]
 publish = false # `sca` on crates.io is an unrelated project; install from GitHub
-keywords = ["compression", "archive", "cli", "context-mixing", "deduplication"]
+keywords = ["compression", "archive", "cli", "zpaq", "deduplication"]
 categories = ["command-line-utilities", "compression"]
 exclude = ["fuzz", ".github", ".gitattributes", "desc.md"]
 
@@ -22,7 +22,6 @@ rayon = "1"
 blake3 = "1"
 zstd = "0.14"
 brotli = "9"
-lz4_flex = "0.14"
 xz2 = { version = "0.1", features = ["static"] }
 
 # Terminal width (ioctl) and installed RAM on macOS (sysctl).

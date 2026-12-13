@@ -6,14 +6,13 @@
 
 pub mod archive;
 pub mod chunk;
-pub mod cm;
-pub mod cm2;
 pub mod container;
 pub mod delta;
 pub mod engines;
 pub mod fields;
 pub mod policy;
 pub mod progress;
+pub mod recipe;
 pub mod zpaq;
 
 /// Format a byte count for humans: "512 B", "1.50 MiB".

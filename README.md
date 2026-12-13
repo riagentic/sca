@@ -54,15 +54,20 @@ Sizes in MiB, smaller is better.
 | Silesia corpus (mixed) | 202.1 | 50.53 | 46.49 | 46.49 | **44.11** |
 | Rust source, 14,600 files | 164.9 | 15.37 | 14.49 | **14.42** | **14.42** |
 
-The zstd-19 bound is checked on every segment while packing. `zstd` packs
-sooner; `sca` trades pack time for size.
+The zstd-19 bound is checked on every segment while packing. It covers the
+data; names, dates and checksums add about 200 bytes for one file, which shows
+only on files that are tiny or do not compress. `zstd` packs sooner; `sca` trades pack time for
+size.
 
 ## Safe
 
 - Nothing is deleted or overwritten unless you ask (`--rm`, `-f`).
 - Every archive is unpacked and checked before it is kept.
 - A hostile archive cannot write outside the output folder.
-- Old archives stay readable: the format is frozen and tested.
+- Old archives stay readable: tested on every change.
+- No lock-in: your data is packed only in public formats (zstd, xz, brotli,
+  ZPAQ), and every archive ends with a note on how to unpack it without `sca`.
+- `--delta` archives need the files they were compared with; keep them.
 
 ## More
 

@@ -1,139 +1,128 @@
-# The `.sca` container (version 5)
+# The `.sca` container (version 1)
 
-Little-endian throughout. One version byte; decoders refuse versions they do
-not know rather than guessing.
+- A change that an older decoder would misread gets a new version; decoders
+  refuse versions and flags they do not know rather than guessing.
+- An archive is written under the oldest version that can hold it.
+- Every version stays readable.
 
-```
-offset  field
-0       magic    "SCA1"                 4 bytes
-4       version  u8 = 5
-5       mode     u8  0=time 1=balanced 2=size   (a record, not an input)
-6       flags    u8  bit0 root is dir, bit1 has base, bit2 has dict
-7       -        u8  reserved, zero
-8       avg_chunk u32
-12      data_len  u64   bytes of segment data that follow the header
-20      mcomp     u32   compressed manifest length
-24      mraw      u32   raw manifest length
-28      manifest  zstd frame (or raw when mraw == mcomp)
-        hash      blake3 of every byte above, 32 bytes
-        data      segment blobs, back to back
-```
-
-## Manifest
+`num` is an unsigned LEB128 varint (seven bits per byte, lowest first). `step`
+is a zigzag `num` added to a predicted value, so what goes as expected costs
+one zero byte. `str` is a `num` length and that many bytes. Counts come before
+their items, and indexes start at 0.
 
 ```
-base_name   u32 len + utf-8 (empty when there is no base)
-base_hash   [32] blake3 of the reference   (only when flags bit1)
-dict_len    u32, then dict_len bytes       (0 when there is none)
-n_entries   u32, then entries
-n_chunks    u32, then chunks
-n_segments  u32, then segments
+magic     "SCA1"
+version   u8 = 1
+flags     u8    bit0 unpacks to a directory, bit1 has a base, bit2 list packed
+data_len  num   bytes of data
+list_len  num   bytes the list takes here
+raw_len   num   only with bit2: bytes of the list once unpacked
+list            as is, or a zstd frame with bit2
+hash      [16]  BLAKE3 prefix of every byte above
+data            the segments, back to back
+note            how to unpack without sca
+```
+
+The note lies past the data, so decoders ignore it. It is either a line of text
+that says how many of the last bytes are an `.xz` stream, then that stream (the
+[file layout](../src/recipe/layout.txt)), or, when the archive is too small for
+that, one line that names the parts.
+
+## List
+
+```
+base      only with bit1: str name, then num n and n files of the reference:
+            str path, num size, [16] BLAKE3 prefix of the content
+entries   num n, then n entries
+chunks    num n, then n chunks
+segments  num n, then n segments
 ```
 
 ## Entry
 
 ```
-name      u32 len + utf-8          path relative to the archive root
-kind      u8   0=file 1=dir 2=symlink
-perm      u32  unix mode bits (0 elsewhere)
-mtime     i64  seconds since the epoch
-size      u64  bytes of the entry's content
-hash      [8]  blake3 prefix of the content (files and symlinks)
-n_chunks  u32
-chunks    u32 * n_chunks           indexes into the chunk table, in file order
+name      str   path relative to the archive root, parts joined by /
+kind      u8    0=file 1=directory 2=symlink
+mode      num   unix mode (0 when the packing system has none)
+mtime     step  seconds since 1970, from the entry before (at first 0)
+hash      [8]   BLAKE3 prefix of the content       (not for directories)
+chunks    num n, then n steps: index of each chunk, from the last one + 1
+                (at first 0)                       (not for directories)
 ```
 
-The per-entry hash is truncated to 8 bytes: it is an integrity check, not a
-security boundary, and 32 bytes per file dominated the manifest for trees with
-thousands of small files.
+The content is the chunks joined; a symlink's content is its target. Names are
+the bytes of the file system that packed them, usually UTF-8. The hash is an
+integrity check, not a security boundary: 32 bytes per file would dominate the
+list of a tree with thousands of small files.
 
 ## Chunk (dedupe unit)
 
 ```
-orig_len  u32   bytes of the file this chunk expands to
-kind      u8    0 = inside a segment, 1 = inside the reference, 2 = delta
-slice_len u32   only kind 2: bytes the delta stream takes in its segment
-kind 0:   segment u32, in_seg u32
-kind 1:   base_file u32, base_off u64
-kind 2:   segment u32, in_seg u32, base_file u32, base_off u64, base_len u32
+len       num   bytes of the file this chunk expands to
+kind      u8    0 = in a segment, 1 = in the reference, 2 = delta
+segment   step  from the last chunk that had one (at first 0)     (kinds 0, 2)
+start     step  from where that chunk ended if the segment is the
+                same, else from 0                                 (kinds 0, 2)
+ops_len   num   bytes of the delta in the segment                 (kind 2)
+ref_len   num   bytes of the reference region                     (kind 2)
+file      num   index into the reference files                    (kinds 1, 2)
+offset    num   where the bytes or the region start in it         (kinds 1, 2)
 ```
 
 A chunk is content-defined (~256 KiB..4 MiB, average ~1 MiB) and appears once
-in the table no matter how many files reference it.
+in the table no matter how many files use it. A chunk ends at `start + len`, a
+delta at `start + ops_len`.
 
-Kind 2 is a byte-level delta: its segment slice holds a copy/insert stream
-(see `src/delta.rs`), applied to the reference bytes
-`base_file[base_off .. base_off + base_len]`. That region is the one the
-encoder diffed against, so decoding touches only it. The stream must expand to
-exactly `orig_len` bytes; anything else is an error.
+Kind 2 is a copy/insert stream (see `src/delta.rs`) over
+`file[offset .. offset + ref_len]`, the region the encoder diffed against. It
+must expand to exactly `len` bytes.
 
 ## Segment (compression unit)
 
 ```
-orig_len  u32  bytes once decoded (chunks are sliced from this)
-stored_len u32 bytes handed to the engine (differs only under a transform)
-comp_len  u32
-engine    u8   0=store 1=lz4 2=zstd 3=xz 4=brotli 5=zstd+dict 6=cm 7=cm2
-transform u8   0=none 1=field transpose (see src/fields.rs)
-offset    u64  byte offset into the data region
+len       num   bytes once decoded (chunks are sliced from this)
+packed    num   bytes in the data
+engine    u8    0=store 1=zstd 2=xz 3=brotli 4=zpaq
+transform u8    0=none 1=field transpose (see src/fields.rs)
+stored    num   bytes before undoing the transform     (only with a transform)
 ```
 
-`xz` (3) payloads are complete `.xz` streams. The stream names its own filter
-chain (LZMA2, optionally behind the x86 BCJ filter, with any `lc/lp/pb`), so
-a decoder needs no hint from the container.
+Segments lie in the data in the order of the list. Every payload is complete in
+its own public format:
 
-`cm` (6, written by v0.9 and earlier; decode-only now) payloads start with one
-byte holding the log2 of the counter table size (16..24), so the decoder builds
-exactly the model the encoder used.
+- `zstd`: a frame. `brotli`: a stream.
+- `xz`: an `.xz` stream, which names its own filters (LZMA2, optionally behind
+  the x86 BCJ filter, with any `lc/lp/pb`).
+- `zpaq`: one block of [ZPAQ](https://mattmahoney.net/dc/zpaq.html) level 1
+  with one nameless segment and no checksum. The block starts with the model it
+  was coded with, so a decoder needs to know none in advance. sca writes the
+  models libzpaq uses for its levels 4 and 5 and reads any model without
+  post-processing that stays within 1 GiB.
 
-`cm2` (7) payloads start with the same byte plus two prior bits: bit 5 says the
-model first replayed a built-in 64 KiB shard (`src/prior/`, generated by
-`scripts/gen-prior.py`), bit 6 which shard. The shard choice is made by
-measuring cold vs shard runs and keeping the smallest output, so decoding is
-exact and needs nothing but the binary itself.
-
-A segment marked `transform = 1` holds the field-transposed form of its chunks.
-Decoding decodes `stored_len` bytes, transposes the whole segment back, checks
-that it now has `orig_len` bytes, and slices out each chunk.
-
-A segment covers a run of chunks; `orig_len` is their sum. Decoding a chunk
-means decoding its segment (cached) and slicing `in_seg..in_seg+slice_len`
-(`slice_len` equals `orig_len` except for delta chunks).
+Engine ids are never reused.
 
 ## The reference (delta mode)
 
-The reference is a file or a tree. Its identity is a blake3 over, for each
-regular file in sorted path order:
-
-```
-path bytes | NUL | u64 little-endian size | content
-```
-
-Chunk boundaries in the reference are found with the same content-defined
-chunker, so the same bytes always yield the same chunk hash. A chunk of the
-reference that matches whole is stored as a pointer (kind 1); a chunk of the
-same path that was edited is stored as a delta (kind 2) against the reference
-bytes around the position it used to occupy. The decoder must
-be given the reference; it re-computes the identity and refuses a mismatch.
+The reference is a file or a tree. The archive lists the files it uses, each
+with its size and hash, and the decoder checks those and no others: the rest of
+the reference may change. When the reference was a single file, its name does
+not matter.
 
 ## Invariants a decoder enforces
 
-- magic and version match
-- header blake3 matches
-- the manifest decompresses to exactly `mraw` bytes
-- every segment fits inside the data region
-- every chunk fits inside its segment, or its base is present
-- a delta chunk names a base and a non-empty stream and region
-- every transform id is known
-- a segment without a transform has `stored_len == orig_len`
-- every entry's chunk ids exist
-- every entry name is a relative path of plain parts joined by `/`: no empty
-  part, no `.` or `..`, no NUL (so nothing is written outside the output)
+- magic, version and flags are known, and the header hash matches
+- the list unpacks to exactly `raw_len` bytes and is read to its last byte
+- the segments add up to `data_len`
+- every chunk lies inside its segment, or inside its reference file
+- every entry's chunks exist
+- a delta has a non-empty stream and region
+- every engine, transform and kind is known
+- every name is a relative path of plain parts joined by `/`: no empty part, no
+  `.` or `..`, no NUL (so nothing is written outside the output)
 - no entry sits below a symlink entry of the same archive
 - no segment and no chunk is longer than 256 MiB (encoders never write more)
-- an engine never yields more than `stored_len` bytes: lz4's own length must
-  equal it, stream decoders stop one byte past it, and a `cm`/`cm2` stream
-  that runs out before `stored_len` bytes is an error
+- an engine never yields more bytes than the list says
+- a zpaq model fits in 1 GiB, and its program ends within 4096 steps per byte
 - a transposed blob holds at least 4 bytes per field it declares
 - every file's content hash matches after decoding
 

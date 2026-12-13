@@ -49,6 +49,25 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           if grep -aiq 'vcruntime140\|api-ms-win-crt' target/release/sca.exe; then exit 1; fi
+      - name: unpack by the recipe alone, without sca
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libzpaq-dev brotli
+          g++ -O2 scripts/unzpaq.cpp -lzpaq -o "$RUNNER_TEMP/unzpaq"
+          export PATH="$RUNNER_TEMP:$PATH"
+          mkdir -p "$RUNNER_TEMP/r/logs"
+          cd "$RUNNER_TEMP/r"
+          awk 'BEGIN { srand(1); for (i = 0; i < 6000; i++)
+            printf "%02d:%02d INFO request id=%d took %dms\n", i / 60 % 60, i % 60, rand() * 1e6, rand() * 900 }' > logs/a.log
+          "$GITHUB_WORKSPACE/target/release/sca" --size logs | tee receipt
+          grep -q 'zpaq' receipt
+          python3 "$GITHUB_WORKSPACE/scripts/unpack-by-recipe.py" logs.sca out
+          diff -r logs out
+          cp -r logs new
+          echo 'one more line' >> new/a.log
+          "$GITHUB_WORKSPACE/target/release/sca" --delta logs new
+          python3 "$GITHUB_WORKSPACE/scripts/unpack-by-recipe.py" new.sca out2 logs
+          diff -r new out2
 
   install:
     name: install the latest release (${{ matrix.os }})

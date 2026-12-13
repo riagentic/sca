@@ -24,7 +24,7 @@ not undefined behavior.
 - Golden archives (`tests/golden/`) pin the decode contract per engine and per
   reachable selection, so format regressions fail loudly in CI.
 - Fuzzing (cargo-fuzz targets under `fuzz/`) covers the container header,
-  segment decoding, the native engines, and delta application.
+  segment decoding, the zpaq engine, and delta application.
 
 ## Reporting
 

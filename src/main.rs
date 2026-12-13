@@ -329,7 +329,7 @@ fn pack_paths(o: &Opts) -> Result<i32> {
     // other name it unpacks to a folder that holds the inputs by name.
     let input = match &inputs[..] {
         [one] if o.out.is_none() && o.paths.len() == 1 => archive::Input::One(one),
-        [one] if out.file_stem() == Some(archive::entry_name(one)?.as_ref()) => {
+        [one] if out.file_stem() == Some(archive::entry_name(one)?.to_path()?.as_os_str()) => {
             archive::Input::One(one)
         }
         many => archive::Input::Named(many),
@@ -382,16 +382,11 @@ fn pack_paths(o: &Opts) -> Result<i32> {
             .collect::<Vec<_>>()
             .join(" ");
         println!(
-            "{label} → {}   {}   {}   [{}]{}",
+            "{label} → {}   {}   {}   [{}]",
             out.display(),
             o.mode.label(),
             ms(enc),
             engines,
-            if info.dict > 0 {
-                format!("   dict {}", human(info.dict as u64))
-            } else {
-                String::new()
-            }
         );
         println!(
             "  {} → {}   {:.1}×",
@@ -434,6 +429,22 @@ fn pack_paths(o: &Opts) -> Result<i32> {
                 ),
             ));
         }
+        if let Some(reference) = &o.delta
+            && info.base_files > 0
+        {
+            let what = match info.base_files {
+                _ if reference.is_file() => String::new(),
+                1 => "1 file of ".into(),
+                n => format!("{n} files of "),
+            };
+            lines.push((
+                "needs".into(),
+                format!(
+                    "{what}{} to unpack, unchanged: keep it",
+                    reference.display()
+                ),
+            ));
+        }
         if info.transposed_bytes > 0 {
             let segs = info.transposed_segments;
             lines.push((
@@ -469,6 +480,7 @@ fn pack_paths(o: &Opts) -> Result<i32> {
             compress.push_str(&format!("   ({cmp}, {tail})"));
         }
         lines.push(("compress".into(), compress));
+        lines.push(("metadata".into(), human(image_len - info.payload)));
 
         for (i, (k, v)) in lines.iter().enumerate() {
             let last = i + 1 == lines.len();
@@ -508,11 +520,10 @@ fn unpack_path(input: &Path, o: &Opts) -> Result<i32> {
 
     if o.list {
         let m = archive::manifest(input)?;
-        let mode = Mode::from_u8(m.mode).map(|m| m.label()).unwrap_or("?");
         println!(
-            "{}  mode={} chunks={} segments={}",
+            "{}  format={} chunks={} segments={}",
             input.display(),
-            mode,
+            container::VERSION,
             m.chunks.len(),
             m.segments.len()
         );

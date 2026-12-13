@@ -1,33 +1,29 @@
-//! The container: a self-describing, versioned, per-chunk recipe.
+//! The container: a header, a compact list of what is inside, the data, a note.
 //!
-//! ```text
-//! "SCA1" | u8 version=2 | u8 mode | u8 flags | u8 reserved
-//! u32 avg_chunk | u64 data_len
-//! u32 n_entries | u32 n_chunks | u32 n_segments
-//! [base]  str name + [32] blake3 of the reference      (flags & 2)
-//! [dict]  u32 len + bytes                              (flags & 4)
-//! entries | chunks | segments
-//! [32] blake3 of everything above
-//! data
-//! ```
-//!
-//! A chunk is a dedupe unit. It lives either inside a segment (compressed
-//! here), in a reference file whole (delta mode), or as a delta stream stored
-//! in a segment and applied to a region of the reference. A segment is a
-//! compression unit.
+//! docs/FORMAT.md is the specification. Numbers are LEB128 varints, so a small
+//! archive costs tens of bytes, not hundreds, and what can be derived (sizes,
+//! offsets) is not stored.
 
 use anyhow::{Context, Result, bail};
+use std::ffi::OsStr;
+use std::fmt;
+use std::path::PathBuf;
 
 pub const MAGIC: &[u8; 4] = b"SCA1";
-pub const VERSION: u8 = 5;
+/// The format version. A change that older decoders would misread gets a new
+/// one, and an archive is written under the oldest version that can hold it.
+pub const VERSION: u8 = 1;
+
+/// The archive unpacks to a directory, not to a single file.
+const FLAG_DIR: u8 = 1;
+/// Some content lives in a reference.
+const FLAG_BASE: u8 = 2;
+/// The list is a zstd frame.
+const FLAG_PACKED: u8 = 4;
 
 pub const KIND_FILE: u8 = 0;
 pub const KIND_DIR: u8 = 1;
 pub const KIND_SYMLINK: u8 = 2;
-
-pub const FLAG_ROOT_IS_DIR: u8 = 1;
-pub const FLAG_HAS_BASE: u8 = 2;
-pub const FLAG_HAS_DICT: u8 = 4;
 
 pub const CHUNK_IN_SEGMENT: u8 = 0;
 pub const CHUNK_IN_BASE: u8 = 1;
@@ -35,15 +31,83 @@ pub const CHUNK_DELTA: u8 = 2;
 
 /// The largest segment, and so the largest chunk, any encoder writes. A
 /// decoder refuses bigger claims: every length it allocates or decodes is
-/// bounded by this, whatever a hostile manifest says.
+/// bounded by this, whatever a hostile list says.
 pub const MAX_SEGMENT: u32 = 256 << 20;
+/// The largest list a decoder unpacks.
+const MAX_LIST: u64 = 1 << 30;
+/// No header is longer before its list.
+pub const PREFIX: usize = 6 + 3 * 10;
+const HASH: usize = 16;
+
+/// The path of an entry inside the archive: parts joined by `/`, as the bytes
+/// the file system uses. Usually UTF-8, but Unix does not promise it. Printing
+/// replaces what is not.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Name(Vec<u8>);
+
+impl Name {
+    /// Refuses a name that cannot be kept exactly (broken UTF-16 on Windows).
+    pub fn from_os(name: &OsStr) -> Result<Self> {
+        #[cfg(unix)]
+        let bytes = Some(std::os::unix::ffi::OsStrExt::as_bytes(name));
+        #[cfg(not(unix))]
+        let bytes = name.to_str().map(str::as_bytes);
+        let bytes = bytes.with_context(|| format!("name {name:?} cannot be stored"))?;
+        Ok(Name(bytes.to_vec()))
+    }
+
+    /// The path this name stands for on this system.
+    pub fn to_path(&self) -> Result<PathBuf> {
+        #[cfg(unix)]
+        let path = Some(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&self.0));
+        #[cfg(not(unix))]
+        let path = std::str::from_utf8(&self.0).ok();
+        path.map(PathBuf::from)
+            .with_context(|| format!("name {self:?} cannot be used on this system"))
+    }
+
+    pub fn join(&self, child: &Name) -> Name {
+        Name([&self.0, &b"/"[..], &child.0].concat())
+    }
+
+    /// This name relative to `dir`, when it is in there.
+    pub fn below(&self, dir: &Name) -> Option<Name> {
+        let rest = self.0.strip_prefix(&dir.0[..])?.strip_prefix(b"/")?;
+        Some(Name(rest.to_vec()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<&str> for Name {
+    fn from(s: &str) -> Self {
+        Name(s.as_bytes().to_vec())
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&String::from_utf8_lossy(&self.0))
+    }
+}
+
+impl fmt::Debug for Name {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "\"{}\"", self.0.escape_ascii())
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Entry {
-    pub name: String,
+    pub name: Name,
     pub kind: u8,
+    /// Unix permission bits; 0 when the system that packed it has none.
     pub perm: u32,
+    /// Seconds since 1970.
     pub mtime: i64,
+    /// Bytes of content: the sum of its chunks.
     pub size: u64,
     pub hash: [u8; 8],
     pub chunks: Vec<u32>,
@@ -82,14 +146,26 @@ pub struct Segment {
     pub offset: u64,
 }
 
+/// A file of the reference that this archive needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BaseFile {
+    pub name: Name,
+    pub size: u64,
+    pub hash: [u8; HASH],
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Base {
+    /// What the reference was called, for messages.
+    pub name: String,
+    pub files: Vec<BaseFile>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Manifest {
-    pub mode: u8,
-    pub flags: u8,
-    pub avg_chunk: u32,
+    pub is_dir: bool,
     pub data_len: u64,
-    pub base: Option<(String, [u8; 32])>,
-    pub dict: Option<Vec<u8>>,
+    pub base: Option<Base>,
     pub entries: Vec<Entry>,
     pub chunks: Vec<Chunk>,
     pub segments: Vec<Segment>,
@@ -98,27 +174,27 @@ pub struct Manifest {
 struct W(Vec<u8>);
 
 impl W {
-    fn new() -> Self {
-        W(Vec::new())
-    }
     fn u8(&mut self, v: u8) {
         self.0.push(v);
     }
-    fn u32(&mut self, v: u32) {
-        self.0.extend_from_slice(&v.to_le_bytes());
+    fn num(&mut self, mut v: u64) {
+        while v > 127 {
+            self.0.push(v as u8 | 128);
+            v >>= 7;
+        }
+        self.0.push(v as u8);
     }
-    fn u64(&mut self, v: u64) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    fn i64(&mut self, v: i64) {
-        self.0.extend_from_slice(&v.to_le_bytes());
+    /// The step from `from` to `to`, small in either direction.
+    fn step(&mut self, from: i64, to: i64) {
+        let d = to.wrapping_sub(from);
+        self.num((d << 1 ^ d >> 63) as u64);
     }
     fn bytes(&mut self, v: &[u8]) {
         self.0.extend_from_slice(v);
     }
-    fn str(&mut self, s: &str) {
-        self.u32(s.len() as u32);
-        self.bytes(s.as_bytes());
+    fn str(&mut self, s: &[u8]) {
+        self.num(s.len() as u64);
+        self.bytes(s);
     }
 }
 
@@ -128,241 +204,194 @@ struct R<'a> {
 }
 
 impl<'a> R<'a> {
-    fn new(b: &'a [u8]) -> Self {
-        R { b, p: 0 }
-    }
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self.p.checked_add(n).context("length overflow")?;
-        if end > self.b.len() {
-            bail!("truncated file");
-        }
-        let s = &self.b[self.p..end];
+        let s = self.b.get(self.p..end).context("truncated file")?;
         self.p = end;
         Ok(s)
+    }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        Ok(self.take(N)?.try_into().unwrap())
     }
     fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }
+    fn num(&mut self) -> Result<u64> {
+        let mut v = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = self.u8()?;
+            let bits = (b & 127) as u64;
+            if bits << shift >> shift != bits {
+                bail!("number too large");
+            }
+            v |= bits << shift;
+            if b < 128 {
+                return Ok(v);
+            }
+        }
+        bail!("number too long")
+    }
     fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        u32::try_from(self.num()?).context("number too large")
     }
-    fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    fn step(&mut self, from: i64) -> Result<i64> {
+        let v = self.num()?;
+        Ok(from.wrapping_add((v >> 1) as i64 ^ -((v & 1) as i64)))
     }
-    fn i64(&mut self) -> Result<i64> {
-        Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    /// A step that has to land on a u32.
+    fn step32(&mut self, from: i64) -> Result<u32> {
+        u32::try_from(self.step(from)?).context("number out of range")
     }
-    fn str(&mut self) -> Result<String> {
-        let n = self.u32()? as usize;
+    fn str(&mut self) -> Result<&'a [u8]> {
+        let n = self.num()?;
         if n > 1 << 20 {
             bail!("absurd name length");
         }
-        String::from_utf8(self.take(n)?.to_vec()).context("name is not utf-8")
+        self.take(n as usize)
     }
-    fn hash(&mut self) -> Result<[u8; 32]> {
-        let mut h = [0u8; 32];
-        h.copy_from_slice(self.take(32)?);
-        Ok(h)
-    }
-    fn hash8(&mut self) -> Result<[u8; 8]> {
-        let mut h = [0u8; 8];
-        h.copy_from_slice(self.take(8)?);
-        Ok(h)
+    /// `n` items. Each takes at least a byte, so the list bounds the count.
+    fn list<T>(&mut self, mut item: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+        let n = self.num()?;
+        if n > (self.b.len() - self.p) as u64 {
+            bail!("absurd count");
+        }
+        (0..n).map(|_| item(self)).collect()
     }
 }
 
-/// Serialise the header (manifest + integrity hash). The data region follows.
-///
-/// The manifest is zstd-compressed: with thousands of small files it can be
-/// larger than the payload otherwise.
-pub fn encode_header(m: &Manifest) -> Vec<u8> {
-    let mut b = W::new();
-    if let Some((name, hash)) = &m.base {
-        b.str(name);
-        b.bytes(hash);
-    } else {
-        b.str("");
+/// Where a chunk is expected: right behind the one before it.
+#[derive(Default)]
+struct Spot {
+    segment: u32,
+    end: u32,
+}
+
+impl Spot {
+    fn start(&self, segment: u32) -> i64 {
+        if segment == self.segment {
+            self.end as i64
+        } else {
+            0
+        }
     }
-    if let Some(dict) = &m.dict {
-        b.u32(dict.len() as u32);
-        b.bytes(dict);
-    } else {
-        b.u32(0);
+    fn advance(&mut self, c: &Chunk) {
+        *self = Spot {
+            segment: c.segment,
+            end: c.in_seg.saturating_add(c.slice_len),
+        };
     }
-    b.u32(m.entries.len() as u32);
+}
+
+fn encode_list(m: &Manifest) -> Vec<u8> {
+    let mut w = W(Vec::new());
+    if let Some(base) = &m.base {
+        w.str(base.name.as_bytes());
+        w.num(base.files.len() as u64);
+        for f in &base.files {
+            w.str(f.name.as_bytes());
+            w.num(f.size);
+            w.bytes(&f.hash);
+        }
+    }
+    w.num(m.entries.len() as u64);
+    let (mut mtime, mut next) = (0, 0);
     for e in &m.entries {
-        b.str(&e.name);
-        b.u8(e.kind);
-        b.u32(e.perm);
-        b.i64(e.mtime);
-        b.u64(e.size);
-        b.bytes(&e.hash);
-        b.u32(e.chunks.len() as u32);
-        for &c in &e.chunks {
-            b.u32(c);
+        w.str(e.name.as_bytes());
+        w.u8(e.kind);
+        w.num(e.perm as u64);
+        w.step(mtime, e.mtime);
+        mtime = e.mtime;
+        if e.kind != KIND_DIR {
+            w.bytes(&e.hash);
+            w.num(e.chunks.len() as u64);
+            for &c in &e.chunks {
+                w.step(next, c as i64);
+                next = c as i64 + 1;
+            }
         }
     }
-    b.u32(m.chunks.len() as u32);
+    w.num(m.chunks.len() as u64);
+    let mut spot = Spot::default();
     for c in &m.chunks {
-        b.u32(c.orig_len);
-        b.u8(c.kind);
-        match c.kind {
-            CHUNK_IN_BASE => {
-                b.u32(c.base_file);
-                b.u64(c.base_off);
-            }
-            CHUNK_DELTA => {
-                b.u32(c.segment);
-                b.u32(c.in_seg);
-                b.u32(c.slice_len);
-                b.u32(c.base_file);
-                b.u64(c.base_off);
-                b.u32(c.base_len);
-            }
-            _ => {
-                b.u32(c.segment);
-                b.u32(c.in_seg);
-            }
+        w.num(c.orig_len as u64);
+        w.u8(c.kind);
+        if c.kind != CHUNK_IN_BASE {
+            w.step(spot.segment as i64, c.segment as i64);
+            w.step(spot.start(c.segment), c.in_seg as i64);
+            spot.advance(c);
+        }
+        if c.kind == CHUNK_DELTA {
+            w.num(c.slice_len as u64);
+            w.num(c.base_len as u64);
+        }
+        if c.kind != CHUNK_IN_SEGMENT {
+            w.num(c.base_file as u64);
+            w.num(c.base_off);
         }
     }
-    b.u32(m.segments.len() as u32);
+    w.num(m.segments.len() as u64);
     for s in &m.segments {
-        b.u32(s.orig_len);
-        b.u32(s.stored_len);
-        b.u32(s.comp_len);
-        b.u8(s.engine);
-        b.u8(s.transform);
-        b.u64(s.offset);
+        w.num(s.orig_len as u64);
+        w.num(s.comp_len as u64);
+        w.u8(s.engine);
+        w.u8(s.transform);
+        if s.transform != 0 {
+            w.num(s.stored_len as u64);
+        }
     }
-
-    let raw = b.0;
-    let comp = zstd::bulk::compress(&raw, 9).unwrap_or_else(|_| raw.clone());
-    let comp = if comp.len() < raw.len() {
-        comp
-    } else {
-        raw.clone()
-    };
-
-    let mut w = W::new();
-    w.bytes(MAGIC);
-    w.u8(VERSION);
-    w.u8(m.mode);
-    w.u8(m.flags);
-    w.u8(0);
-    w.u32(m.avg_chunk);
-    w.u64(m.data_len);
-    w.u32(comp.len() as u32);
-    w.u32(raw.len() as u32);
-    w.bytes(&comp);
-    let hash = *blake3::hash(&w.0).as_bytes();
-    w.bytes(&hash);
     w.0
 }
 
-/// Parse the header; returns the manifest and the byte offset of the data region.
-pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
-    let mut r = R::new(bytes);
-    if r.take(4)? != MAGIC {
-        bail!("not an sca file (bad magic)");
-    }
-    let ver = r.u8()?;
-    if ver != VERSION {
-        // Compatibility promise: archives written by sca 0.8.0 (the first
-        // tagged release) and later stay decodable by any future sca.
-        // Versions 1-4 only ever existed in untagged pre-0.8 development;
-        // nothing in the wild holds them, so they are rejected, not emulated.
-        bail!("unsupported version {ver} (this build reads {VERSION})");
-    }
-    let mode = r.u8()?;
-    let flags = r.u8()?;
-    let _reserved = r.u8()?;
-    let avg_chunk = r.u32()?;
-    let data_len = r.u64()?;
-    let comp_len = r.u32()? as usize;
-    let raw_len = r.u32()? as usize;
-    if comp_len > (1 << 30) || raw_len > (1 << 30) {
-        bail!("absurd manifest");
-    }
-    let comp = r.take(comp_len)?;
-
-    let body_end = r.p;
-    let stored = r.take(32)?;
-    let actual = blake3::hash(&bytes[..body_end]);
-    if stored != actual.as_bytes() {
-        bail!("header checksum mismatch (corrupt or truncated)");
-    }
-    let data_start = r.p;
-
-    let raw = if comp_len == raw_len {
-        comp.to_vec()
-    } else {
-        zstd::bulk::decompress(comp, raw_len).context("manifest: corrupt")?
-    };
-    if raw.len() != raw_len {
-        bail!("manifest: wrong decompressed length");
-    }
-
-    let mut m = R::new(&raw);
-    let base_name = m.str()?;
-    let base = if flags & FLAG_HAS_BASE != 0 {
-        Some((base_name, m.hash()?))
+fn decode_list(raw: &[u8], has_base: bool) -> Result<Manifest> {
+    let mut r = R { b: raw, p: 0 };
+    let base = if has_base {
+        let name = String::from_utf8_lossy(r.str()?).into_owned();
+        let files = r.list(|r| {
+            Ok(BaseFile {
+                name: Name(r.str()?.to_vec()),
+                size: r.num()?,
+                hash: r.array()?,
+            })
+        })?;
+        Some(Base { name, files })
     } else {
         None
     };
-
-    let dlen = m.u32()? as usize;
-    if dlen > (1 << 24) {
-        bail!("absurd dictionary");
-    }
-    let dict = if dlen == 0 {
-        None
-    } else {
-        Some(m.take(dlen)?.to_vec())
-    };
-
-    let n_entries = m.u32()? as usize;
-    if n_entries > 50_000_000 {
-        bail!("absurd manifest counts");
-    }
-
-    let mut entries = Vec::with_capacity(n_entries.min(1 << 20));
-    for _ in 0..n_entries {
-        let name = m.str()?;
-        let kind = m.u8()?;
-        let perm = m.u32()?;
-        let mtime = m.i64()?;
-        let size = m.u64()?;
-        let hash = m.hash8()?;
-        let n = m.u32()? as usize;
-        if n > 100_000_000 {
-            bail!("absurd entry");
-        }
-        let mut chunks = Vec::with_capacity(n.min(1 << 20));
-        for _ in 0..n {
-            chunks.push(m.u32()?);
-        }
-        entries.push(Entry {
+    let (mut mtime, mut next) = (0, 0);
+    let mut entries = r.list(|r| {
+        let name = Name(r.str()?.to_vec());
+        let kind = r.u8()?;
+        let perm = r.u32()?;
+        mtime = r.step(mtime)?;
+        let (hash, chunks) = match kind {
+            KIND_DIR => ([0; 8], Vec::new()),
+            KIND_FILE | KIND_SYMLINK => (
+                r.array()?,
+                r.list(|r| {
+                    let id = r.step32(next)?;
+                    next = id as i64 + 1;
+                    Ok(id)
+                })?,
+            ),
+            other => bail!("unknown entry kind {other}"),
+        };
+        Ok(Entry {
             name,
             kind,
             perm,
             mtime,
-            size,
+            size: 0,
             hash,
             chunks,
-        });
-    }
-
-    let n_chunks = m.u32()? as usize;
-    if n_chunks > 200_000_000 {
-        bail!("absurd manifest counts");
-    }
-    let mut chunks = Vec::with_capacity(n_chunks.min(1 << 20));
-    for _ in 0..n_chunks {
-        let orig_len = m.u32()?;
-        let kind = m.u8()?;
+        })
+    })?;
+    let mut spot = Spot::default();
+    let chunks = r.list(|r| {
+        let orig_len = r.u32()?;
+        let kind = r.u8()?;
         let mut c = Chunk {
             orig_len,
-            slice_len: orig_len,
+            slice_len: if kind == CHUNK_IN_BASE { 0 } else { orig_len },
             kind,
             segment: 0,
             in_seg: 0,
@@ -370,87 +399,197 @@ pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
             base_off: 0,
             base_len: 0,
         };
-        match kind {
-            CHUNK_IN_BASE => {
-                c.base_file = m.u32()?;
-                c.base_off = m.u64()?;
-                c.slice_len = 0;
-            }
-            CHUNK_IN_SEGMENT => {
-                c.segment = m.u32()?;
-                c.in_seg = m.u32()?;
-            }
-            CHUNK_DELTA => {
-                c.segment = m.u32()?;
-                c.in_seg = m.u32()?;
-                c.slice_len = m.u32()?;
-                c.base_file = m.u32()?;
-                c.base_off = m.u64()?;
-                c.base_len = m.u32()?;
-            }
-            other => bail!("unknown chunk kind {other}"),
+        if kind > CHUNK_DELTA {
+            bail!("unknown chunk kind {kind}");
         }
-        chunks.push(c);
+        if kind != CHUNK_IN_BASE {
+            c.segment = r.step32(spot.segment as i64)?;
+            c.in_seg = r.step32(spot.start(c.segment))?;
+        }
+        if kind == CHUNK_DELTA {
+            c.slice_len = r.u32()?;
+            c.base_len = r.u32()?;
+        }
+        if kind != CHUNK_IN_BASE {
+            spot.advance(&c);
+        }
+        if kind != CHUNK_IN_SEGMENT {
+            c.base_file = r.u32()?;
+            c.base_off = r.num()?;
+        }
+        Ok(c)
+    })?;
+    let mut offset = 0u64;
+    let segments = r.list(|r| {
+        let (orig_len, comp_len) = (r.u32()?, r.u32()?);
+        let (engine, transform) = (r.u8()?, r.u8()?);
+        let stored_len = if transform == 0 { orig_len } else { r.u32()? };
+        let s = Segment {
+            orig_len,
+            stored_len,
+            comp_len,
+            engine,
+            transform,
+            offset,
+        };
+        offset += comp_len as u64;
+        Ok(s)
+    })?;
+    if r.p != raw.len() {
+        bail!("bytes left over after the list");
     }
-
-    let n_segments = m.u32()? as usize;
-    if n_segments > 50_000_000 {
-        bail!("absurd manifest counts");
+    for e in &mut entries {
+        for &id in &e.chunks {
+            let c = chunks.get(id as usize);
+            let c = c.with_context(|| format!("entry {} points at a missing chunk", e.name))?;
+            e.size += c.orig_len as u64;
+        }
     }
-    let mut segments = Vec::with_capacity(n_segments.min(1 << 20));
-    for _ in 0..n_segments {
-        segments.push(Segment {
-            orig_len: m.u32()?,
-            stored_len: m.u32()?,
-            comp_len: m.u32()?,
-            engine: m.u8()?,
-            transform: m.u8()?,
-            offset: m.u64()?,
-        });
-    }
-
-    let man = Manifest {
-        mode,
-        flags,
-        avg_chunk,
-        data_len,
+    Ok(Manifest {
+        is_dir: false,
+        data_len: offset,
         base,
-        dict,
         entries,
         chunks,
         segments,
+    })
+}
+
+/// Everything before the data. The list is packed when that makes it smaller;
+/// also returns whether it was.
+pub fn encode_header(m: &Manifest) -> (Vec<u8>, bool) {
+    let raw = encode_list(m);
+    let zstd = zstd::bulk::compress(&raw, 19).unwrap_or_default();
+    // A packed list also records its unpacked length.
+    let packed = !zstd.is_empty() && zstd.len() + 3 < raw.len();
+    let flag = |on, bit| if on { bit } else { 0 };
+    let mut w = W(MAGIC.to_vec());
+    w.u8(VERSION);
+    w.u8(flag(m.is_dir, FLAG_DIR) | flag(m.base.is_some(), FLAG_BASE) | flag(packed, FLAG_PACKED));
+    w.num(m.data_len);
+    if packed {
+        w.num(zstd.len() as u64);
+    }
+    w.num(raw.len() as u64);
+    w.bytes(if packed { &zstd } else { &raw });
+    let hash = blake3::hash(&w.0);
+    w.bytes(&hash.as_bytes()[..HASH]);
+    (w.0, packed)
+}
+
+/// The part before the list.
+struct Prefix {
+    flags: u8,
+    data_len: u64,
+    stored: u64,
+    raw: u64,
+    /// Where the list starts.
+    at: usize,
+}
+
+fn decode_prefix(bytes: &[u8]) -> Result<Prefix> {
+    let mut r = R { b: bytes, p: 0 };
+    if r.take(4).ok() != Some(MAGIC) {
+        bail!("not an sca archive");
+    }
+    let version = r.u8()?;
+    let flags = r.u8()?;
+    if version != VERSION || flags > 7 {
+        bail!("made by a newer sca (format {version}); update sca to open it");
+    }
+    let data_len = r.num()?;
+    let stored = r.num()?;
+    let raw = if flags & FLAG_PACKED != 0 {
+        r.num()?
+    } else {
+        stored
     };
-    validate(&man)?;
-    Ok((man, data_start))
+    if stored > MAX_LIST || raw > MAX_LIST {
+        bail!("absurd list length");
+    }
+    Ok(Prefix {
+        flags,
+        data_len,
+        stored,
+        raw,
+        at: r.p,
+    })
+}
+
+/// Length of the whole header, judged from its first bytes (`PREFIX` are
+/// always enough).
+pub fn header_len(start: &[u8]) -> Result<usize> {
+    let p = decode_prefix(start)?;
+    Ok(p.at + p.stored as usize + HASH)
+}
+
+/// Bytes the list takes in a header.
+pub fn list_len(header: &[u8]) -> Result<usize> {
+    Ok(decode_prefix(header)?.stored as usize)
+}
+
+/// Parse the header; returns the manifest and the byte offset of the data region.
+pub fn decode_header(bytes: &[u8]) -> Result<(Manifest, usize)> {
+    let p = decode_prefix(bytes)?;
+    let mut r = R { b: bytes, p: p.at };
+    let list = r.take(p.stored as usize)?;
+    let end = r.p;
+    let hash = r.take(HASH)?;
+    // A fuzzer cannot guess the hash, and would never get past it.
+    if !cfg!(fuzzing) && hash != &blake3::hash(&bytes[..end]).as_bytes()[..HASH] {
+        bail!("header checksum mismatch (corrupt or truncated)");
+    }
+    let unpacked;
+    let raw = if p.flags & FLAG_PACKED != 0 {
+        unpacked = zstd::bulk::decompress(list, p.raw as usize).context("list: corrupt")?;
+        if unpacked.len() as u64 != p.raw {
+            bail!("list: wrong length");
+        }
+        &unpacked[..]
+    } else {
+        list
+    };
+    let mut m = decode_list(raw, p.flags & FLAG_BASE != 0)?;
+    m.is_dir = p.flags & FLAG_DIR != 0;
+    if m.data_len != p.data_len {
+        bail!("the segments do not add up to the data");
+    }
+    validate(&m)?;
+    Ok((m, r.p))
 }
 
 /// An entry name is a relative path of plain parts joined by `/`: nothing
 /// empty, no `.` or `..`, no NUL. Anything else could land outside the
 /// output directory.
-pub fn safe_name(name: &str) -> bool {
-    !name.contains('\0')
+pub fn safe_name(name: &[u8]) -> bool {
+    !name.contains(&0)
         && name
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
+            .split(|&b| b == b'/')
+            .all(|part| !matches!(part, b"" | b"." | b".."))
 }
 
 fn validate(m: &Manifest) -> Result<()> {
-    let links: std::collections::HashSet<&str> = m
+    for f in m.base.iter().flat_map(|b| &b.files) {
+        if !safe_name(f.name.as_bytes()) {
+            bail!("reference name {:?} is not a safe relative path", f.name);
+        }
+    }
+    let links: std::collections::HashSet<&[u8]> = m
         .entries
         .iter()
         .filter(|e| e.kind == KIND_SYMLINK)
-        .map(|e| e.name.as_str())
+        .map(|e| e.name.as_bytes())
         .collect();
     for e in &m.entries {
-        if !safe_name(&e.name) {
+        if !safe_name(e.name.as_bytes()) {
             bail!("entry name {:?} is not a safe relative path", e.name);
         }
         // Writing through a symlink the archive itself created would leave
         // the output directory.
         if !links.is_empty()
-            && e.name
-                .match_indices('/')
-                .any(|(i, _)| links.contains(&e.name[..i]))
+            && (0..e.name.as_bytes().len())
+                .filter(|&i| e.name.as_bytes()[i] == b'/')
+                .any(|i| links.contains(&e.name.as_bytes()[..i]))
         {
             bail!("entry {:?} sits below a symlink", e.name);
         }
@@ -468,13 +607,6 @@ fn validate(m: &Manifest) -> Result<()> {
         if s.transform > 1 {
             bail!("segment {i} uses an unknown transform");
         }
-        let end = s
-            .offset
-            .checked_add(s.comp_len as u64)
-            .context("segment offset overflow")?;
-        if end > m.data_len {
-            bail!("segment {i} points outside the data region");
-        }
     }
     for (i, c) in m.chunks.iter().enumerate() {
         if c.orig_len == 0 {
@@ -483,15 +615,24 @@ fn validate(m: &Manifest) -> Result<()> {
         if c.orig_len > MAX_SEGMENT || c.base_len > MAX_SEGMENT {
             bail!("chunk {i} is larger than any encoder writes");
         }
-        if c.kind == CHUNK_IN_BASE {
-            if m.base.is_none() {
-                bail!("chunk {i} references a base, but the file has none");
+        if c.kind != CHUNK_IN_SEGMENT {
+            let files = m.base.as_ref().map_or(&[][..], |b| &b.files);
+            let file = files
+                .get(c.base_file as usize)
+                .with_context(|| format!("chunk {i} points at a missing reference file"))?;
+            let len = if c.kind == CHUNK_DELTA {
+                c.base_len
+            } else {
+                c.orig_len
+            };
+            if c.base_off
+                .checked_add(len as u64)
+                .is_none_or(|end| end > file.size)
+            {
+                bail!("chunk {i} points outside its reference file");
             }
-            continue;
-        }
-        if c.kind == CHUNK_DELTA {
-            if m.base.is_none() {
-                bail!("chunk {i} is a delta, but the file has no base");
+            if c.kind == CHUNK_IN_BASE {
+                continue;
             }
             if c.slice_len == 0 || c.base_len == 0 {
                 bail!("chunk {i} is an empty delta");
@@ -509,13 +650,6 @@ fn validate(m: &Manifest) -> Result<()> {
             bail!("chunk {i} points outside its segment");
         }
     }
-    for e in &m.entries {
-        for &id in &e.chunks {
-            if id as usize >= m.chunks.len() {
-                bail!("entry {} points at a missing chunk", e.name);
-            }
-        }
-    }
     Ok(())
 }
 
@@ -525,12 +659,9 @@ mod tests {
 
     fn sample_manifest() -> Manifest {
         Manifest {
-            mode: 1,
-            flags: 0,
-            avg_chunk: 1 << 20,
+            is_dir: false,
             data_len: 10,
             base: None,
-            dict: None,
             entries: vec![Entry {
                 name: "a.txt".into(),
                 kind: KIND_FILE,
@@ -564,66 +695,113 @@ mod tests {
     #[test]
     fn roundtrip() {
         let m = sample_manifest();
-        let h = encode_header(&m);
+        let h = encode_header(&m).0;
         let (m2, off) = decode_header(&h).unwrap();
         assert_eq!(off, h.len());
-        assert_eq!(m2.entries[0].name, "a.txt");
+        assert_eq!(m2.entries[0].name, "a.txt".into());
         assert_eq!(m2.entries[0].chunks, vec![0, 0]);
         assert_eq!(m2.data_len, 10);
     }
 
-    #[test]
-    fn delta_and_dict_roundtrip() {
-        let mut m = sample_manifest();
-        m.flags = FLAG_HAS_BASE | FLAG_HAS_DICT;
-        m.base = Some(("ref".into(), [3u8; 32]));
-        m.dict = Some(vec![1, 2, 3, 4]);
-        m.chunks[0] = Chunk {
-            orig_len: 10,
-            slice_len: 0,
-            kind: CHUNK_IN_BASE,
-            segment: 0,
-            in_seg: 0,
-            base_file: 2,
-            base_off: 99,
-            base_len: 0,
-        };
-        let h = encode_header(&m);
-        let (m2, _) = decode_header(&h).unwrap();
-        assert_eq!(m2.base.unwrap().0, "ref");
-        assert_eq!(m2.dict.unwrap(), vec![1, 2, 3, 4]);
-        assert_eq!(m2.chunks[0].kind, CHUNK_IN_BASE);
-        assert_eq!(m2.chunks[0].base_off, 99);
+    fn reference() -> Base {
+        Base {
+            name: "ref".into(),
+            files: vec![BaseFile {
+                name: "dir/old".into(),
+                size: 5000,
+                hash: [3; 16],
+            }],
+        }
     }
 
     #[test]
-    fn delta_chunk_roundtrip() {
+    fn reference_chunks_roundtrip() {
         let mut m = sample_manifest();
-        m.flags = FLAG_HAS_BASE;
-        m.base = Some(("ref".into(), [3u8; 32]));
-        m.chunks[0] = Chunk {
-            orig_len: 4096,
-            slice_len: 40,
-            kind: CHUNK_DELTA,
-            segment: 0,
-            in_seg: 0,
-            base_file: 1,
-            base_off: 1 << 20,
-            base_len: 8192,
+        m.base = Some(reference());
+        let copy = Chunk {
+            slice_len: 0,
+            kind: CHUNK_IN_BASE,
+            base_off: 99,
+            ..m.chunks[0].clone()
         };
-        // The segment now holds the delta stream, not 4096 bytes.
-        m.data_len = 40;
-        m.segments[0].orig_len = 40;
-        m.segments[0].stored_len = 40;
-        m.segments[0].comp_len = 40;
-        let h = encode_header(&m);
+        let delta = Chunk {
+            orig_len: 4096,
+            slice_len: 4,
+            in_seg: 10,
+            kind: CHUNK_DELTA,
+            base_off: 3,
+            base_len: 4997,
+            ..m.chunks[0].clone()
+        };
+        m.chunks.extend([copy, delta]);
+        m.segments[0].orig_len = 14;
+        m.segments[0].stored_len = 14;
+        let (m2, _) = decode_header(&encode_header(&m).0).unwrap();
+        assert_eq!(m2.base, m.base);
+        assert_eq!(format!("{:?}", m2.chunks), format!("{:?}", m.chunks));
+        // One byte further is outside the reference file.
+        m.chunks[2].base_off += 1;
+        assert!(decode_header(&encode_header(&m).0).is_err());
+    }
+
+    #[test]
+    fn a_big_list_roundtrips_packed() {
+        let mut m = sample_manifest();
+        m.is_dir = true;
+        for i in 0..2000u32 {
+            m.segments.push(Segment {
+                orig_len: 100 + i,
+                stored_len: if i % 3 == 0 { 100 + i } else { 900 },
+                comp_len: 50 + i % 7,
+                engine: 2,
+                transform: (i % 3 != 0) as u8,
+                offset: m.data_len,
+            });
+            m.data_len += (50 + i % 7) as u64;
+            // Out of order on purpose.
+            m.chunks.push(Chunk {
+                orig_len: 10,
+                slice_len: 10,
+                segment: 2000 - i,
+                in_seg: i % 80,
+                ..m.chunks[0].clone()
+            });
+            m.entries.push(Entry {
+                name: format!("d/{i}").as_str().into(),
+                mtime: if i % 2 == 0 {
+                    i64::MIN
+                } else {
+                    i64::MAX - i as i64
+                },
+                perm: i,
+                chunks: vec![i, i / 2, i + 1],
+                size: 30,
+                ..m.entries[0].clone()
+            });
+        }
+        m.entries[0].size = 20;
+        let (h, packed) = encode_header(&m);
+        assert!(packed);
+        assert_eq!(header_len(&h[..PREFIX]).unwrap(), h.len());
         let (m2, _) = decode_header(&h).unwrap();
-        let c = &m2.chunks[0];
-        assert_eq!(c.kind, CHUNK_DELTA);
-        assert_eq!(c.orig_len, 4096);
-        assert_eq!(c.slice_len, 40);
-        assert_eq!(c.base_off, 1 << 20);
-        assert_eq!(c.base_len, 8192);
+        assert_eq!(format!("{m2:?}"), format!("{m:?}"));
+    }
+
+    #[test]
+    fn other_versions_and_unknown_flags_are_named() {
+        let edit = |at: usize, v: u8| {
+            let mut h = encode_header(&sample_manifest()).0;
+            h[at] = v;
+            decode_header(&h).unwrap_err().to_string()
+        };
+        assert!(edit(4, 2).contains("newer sca"));
+        assert!(edit(5, 8).contains("newer sca"));
+    }
+
+    #[test]
+    fn a_small_header_is_small() {
+        let (h, _) = encode_header(&sample_manifest());
+        assert!(h.len() < 60, "{} bytes", h.len());
     }
 
     #[test]
@@ -632,15 +810,16 @@ mod tests {
         m.chunks[0].kind = CHUNK_DELTA;
         m.chunks[0].slice_len = 10;
         m.chunks[0].base_len = 10;
-        let h = encode_header(&m);
+        let h = encode_header(&m).0;
         assert!(decode_header(&h).is_err());
     }
 
     #[test]
     fn corruption_is_caught() {
         let m = sample_manifest();
-        let mut h = encode_header(&m);
-        h[20] ^= 0xff;
+        let mut h = encode_header(&m).0;
+        let last = h.len() - 1;
+        h[last] ^= 0xff;
         assert!(decode_header(&h).is_err());
     }
 
@@ -653,7 +832,7 @@ mod tests {
     fn chunk_outside_segment_is_rejected() {
         let mut m = sample_manifest();
         m.chunks[0].in_seg = 5;
-        let h = encode_header(&m);
+        let h = encode_header(&m).0;
         assert!(decode_header(&h).is_err());
     }
 
@@ -661,14 +840,14 @@ mod tests {
     fn base_chunk_without_base_is_rejected() {
         let mut m = sample_manifest();
         m.chunks[0].kind = CHUNK_IN_BASE;
-        let h = encode_header(&m);
+        let h = encode_header(&m).0;
         assert!(decode_header(&h).is_err());
     }
 
     fn rejected(edit: impl FnOnce(&mut Manifest)) -> bool {
         let mut m = sample_manifest();
         edit(&mut m);
-        decode_header(&encode_header(&m)).is_err()
+        decode_header(&encode_header(&m).0).is_err()
     }
 
     #[test]

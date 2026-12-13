@@ -1,0 +1,8 @@
+How to unpack this file without sca. num = LEB128 varint, step = zigzag num added to a previous value, str = num n + n bytes, indexes from 0.
+FILE "SCA1", u8 1, u8 flags (1 unpacks to a folder, 2 has base, 4 list packed), num datalen, num n, [num unpacked size if packed], list[n] (zstd if packed), first 16 bytes of BLAKE3 of all before, data, this note
+LIST [base if flags&2: str name, num n, n*(str path, num size, first 16 bytes of BLAKE3)], then files, chunks, parts, each num n + items:
+file: str path, u8 kind (0 file, 1 folder, 2 symlink: content = target), num unix mode, step unix mtime (from the previous file, at first 0); not for a folder: first 8 bytes of BLAKE3 of content, num n, n chunk indexes, each a step from the last index + 1 (at first 0). content = those chunks joined
+chunk: num len, u8 kind (0 plain, 1 in base, 2 delta); kind 0 and 2: step part (from the last one, at first 0), step start in the unpacked part (from the end of the last chunk if in the same part, else 0); kind 2: num dlen, num rlen; kind 1 and 2: num base file, num off. The end of a chunk in its part = start + len, for kind 2 start + dlen
+kind 1 = len bytes of the base file at off. kind 2: the dlen bytes are ops on R = base file[off..off+rlen]: 0, step from (from the end of the last copy, at first 0), num n: copy n of R; 1, num n, n bytes: insert
+part: num len, num packed, u8 method (0 none, 1 zstd, 2 .xz, 3 brotli, 4 ZPAQ block), u8 columns, [num size before undoing columns, if 1]. Their data follows one another
+columns: "SCT1", u8 delim, u8 final \n, u32le rows, u32le cols, then column after column its cells, each u32le n + n bytes; join each row's cells by delim, rows by \n
