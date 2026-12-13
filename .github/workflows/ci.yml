@@ -45,6 +45,27 @@ jobs:
           ./target/release/sca "$d/tree.sca"
           diff -r "$d/tree.orig" "$d/tree"
 
+  install:
+    name: install the latest release (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - if: runner.os != 'Windows'
+        run: |
+          sh < install.sh
+          ~/.local/bin/sca -V
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          sca -V
+          $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($user -notlike '*Programs\sca*') { throw 'not on PATH' }
+
   msrv:
     name: MSRV (1.99)
     runs-on: ubuntu-latest

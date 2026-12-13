@@ -3,7 +3,7 @@
 All notable changes to this project. Versions before 0.8.0 were never tagged;
 their entries summarize what each version introduced.
 
-## [1.0.0] - 2026-12-13
+## [1.0.0] - unreleased
 
 - Install from GitHub: release binaries or `cargo install --git`. It is not on
   crates.io, where the name `sca` belongs to an unrelated project.

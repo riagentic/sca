@@ -20,6 +20,9 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          # Static: for systems with an older glibc, or none (Alpine).
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-22.04-arm }
           - { target: x86_64-apple-darwin, os: macos-latest }
           - { target: aarch64-apple-darwin, os: macos-latest }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
@@ -36,6 +39,8 @@ jobs:
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | sed 's/.*"version":"\([^"]*\)".*/\1/')
           test "v$version" = "$GITHUB_REF_NAME"
+      - if: endsWith(matrix.target, '-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: package
         run: |
@@ -76,3 +81,13 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/*
           --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
           --title "sca ${GITHUB_REF_NAME#v}"
+
+  install:
+    name: install on Alpine
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: >
+          docker run --rm -v "$PWD:/sca:ro" -e SCA_VERSION="$GITHUB_REF_NAME" alpine
+          sh -c 'apk add -q curl && sh /sca/install.sh && ~/.local/bin/sca -V'

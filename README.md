@@ -10,12 +10,21 @@ flag.
 
 ## Install
 
+Linux, macOS:
+
 ```sh
-cargo install --locked --git https://github.com/riagentic/sca sca
+curl -fsSL https://raw.githubusercontent.com/riagentic/sca/main/install.sh | sh
 ```
 
-Or take a binary from the [releases page](https://github.com/riagentic/sca/releases):
-Linux, macOS, Windows; one 3.5 MiB file, MIT.
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/riagentic/sca/main/install.ps1 | iex
+```
+
+One 3.5 MiB file, checked against its checksum, put on your PATH; no admin
+rights. Or take it from the [releases page](https://github.com/riagentic/sca/releases),
+or build it: `cargo install --locked --git https://github.com/riagentic/sca sca`.
 
 ## Use
 
