@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-sca-compress = { path = ".." }
+sca = { path = ".." }
 
 # Standalone workspace: fuzz targets never join the sca build.
 [workspace]

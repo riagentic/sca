@@ -18,5 +18,5 @@ fuzz_target!(|data: &[u8]| {
     let stream = data[12..12 + stream_len.min(data.len() - 12)].to_vec();
     let rest = &data[12 + stream.len()..];
     let base = rest[..base_len.min(rest.len())].to_vec();
-    let _ = sca_compress::delta::apply(&stream, &base, out_len);
+    let _ = sca::delta::apply(&stream, &base, out_len);
 });

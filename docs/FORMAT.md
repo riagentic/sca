@@ -78,6 +78,10 @@ transform u8   0=none 1=field transpose (see src/fields.rs)
 offset    u64  byte offset into the data region
 ```
 
+`xz` (3) payloads are complete `.xz` streams. The stream names its own filter
+chain (LZMA2, optionally behind the x86 BCJ filter, with any `lc/lp/pb`), so
+a decoder needs no hint from the container.
+
 `cm` (6, written by v0.9 and earlier; decode-only now) payloads start with one
 byte holding the log2 of the counter table size (16..24), so the decoder builds
 exactly the model the encoder used.

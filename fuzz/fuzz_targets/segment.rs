@@ -10,7 +10,7 @@
 //! the engine's.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use sca_compress::engines::Engine;
+use sca::engines::Engine;
 
 fuzz_target!(|data: &[u8]| {
     if data.len() < 5 {

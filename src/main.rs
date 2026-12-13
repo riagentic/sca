@@ -8,8 +8,8 @@
 //! sca abc.sca         -> abc/           (decompress, no flags)
 //! ```
 
-use sca_compress::human;
-use sca_compress::{archive, container, policy, progress};
+use sca::human;
+use sca::{archive, container, policy, progress};
 
 use anyhow::{Context, Result, bail};
 use policy::Mode;

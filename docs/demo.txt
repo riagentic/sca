@@ -1,0 +1,15 @@
+$ sca shop/
+shop/ → shop.sca   balanced   11.7s   [brotli×1 xz×1 zstd×1]
+  25.77 MiB → 3.15 MiB   8.2×
+  ├ dedupe     21% of the input was already there (5.66 MiB stored once)
+  ├ transpose  77% of the input was stored as columns (2 segments)
+  └ compress   20.11 MiB of new bytes → 3.15 MiB   6.4×   (zstd-19: 4.03 MiB, 1.28× more)
+$ sca -l shop.sca | head -6
+shop.sca  mode=balanced chunks=15 segments=3
+  dir           0 B  data
+  file     5.66 MiB  data/backup-orders-2025.csv
+  file     5.66 MiB  data/orders-2025.csv
+  file     5.84 MiB  data/orders-2026.csv
+  dir           0 B  docs
+$ sca shop.sca
+shop.sca → shop  25.77 MiB  103ms

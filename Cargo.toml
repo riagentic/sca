@@ -1,18 +1,17 @@
 [package]
-name = "sca-compress"
-version = "0.10.0"
+name = "sca"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "Smart compression: one command, best result"
+description = "Smart compact archive: one command, never larger than zstd-19"
 repository = "https://github.com/riagentic/sca"
 authors = ["riagentic <262168319+riagentic@users.noreply.github.com>"]
+publish = false # `sca` on crates.io is an unrelated project; install from GitHub
 keywords = ["compression", "archive", "cli", "context-mixing", "deduplication"]
 categories = ["command-line-utilities", "compression"]
-exclude = ["fuzz"]
+exclude = ["fuzz", ".github", ".gitattributes", "desc.md"]
 
-# The binary users run and install is `sca`; the crates.io package is
-# `sca-compress` because the name `sca` belongs to another project there.
 [[bin]]
 name = "sca"
 path = "src/main.rs"
