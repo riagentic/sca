@@ -52,8 +52,11 @@ jobs:
       - name: unpack by the recipe alone, without sca
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y libzpaq-dev brotli
-          g++ -O2 scripts/unzpaq.cpp -lzpaq -o "$RUNNER_TEMP/unzpaq"
+          sudo apt-get update && sudo apt-get install -y brotli
+          git init -q "$RUNNER_TEMP/zpaq"
+          git -C "$RUNNER_TEMP/zpaq" fetch -q --depth 1 https://github.com/zpaq/zpaq 9ab539f644e364f0d92e2918b90ce2534c75653f
+          git -C "$RUNNER_TEMP/zpaq" checkout -q FETCH_HEAD
+          g++ -O2 -w -Dunix -I"$RUNNER_TEMP/zpaq" scripts/unzpaq.cpp "$RUNNER_TEMP/zpaq/libzpaq.cpp" -pthread -o "$RUNNER_TEMP/unzpaq"
           export PATH="$RUNNER_TEMP:$PATH"
           mkdir -p "$RUNNER_TEMP/r/logs"
           cd "$RUNNER_TEMP/r"

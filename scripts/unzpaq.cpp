@@ -1,5 +1,6 @@
 // Unpack ZPAQ blocks from stdin to stdout with the original libzpaq:
-//   g++ -O2 unzpaq.cpp -lzpaq -o unzpaq        (Debian: libzpaq-dev)
+// with libzpaq.cpp and libzpaq.h from https://github.com/zpaq/zpaq:
+//   g++ -O2 -Dunix -I. unzpaq.cpp libzpaq.cpp -pthread -o unzpaq
 #include <libzpaq.h>
 #include <cstdio>
 #include <cstdlib>
