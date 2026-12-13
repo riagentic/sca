@@ -33,3 +33,6 @@ libc = "0.2"
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

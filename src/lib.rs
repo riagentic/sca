@@ -14,6 +14,7 @@ pub mod engines;
 pub mod fields;
 pub mod policy;
 pub mod progress;
+pub mod zpaq;
 
 /// Format a byte count for humans: "512 B", "1.50 MiB".
 pub fn human(n: u64) -> String {
